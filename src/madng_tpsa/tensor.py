@@ -504,8 +504,8 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         if used > self.rank:
             error_message = 'Too many indices'
             raise IndexError(error_message)
-        if Ellipsis in items:
-            pos = next(i for i, item in enumerate(items) if item is Ellipsis)
+        pos = next((i for i, item in enumerate(items) if item is Ellipsis), None)
+        if pos is not None:
             items[pos : pos + 1] = [slice(None)] * (self.rank - used)
         else:
             items += [slice(None)] * (self.rank - used)

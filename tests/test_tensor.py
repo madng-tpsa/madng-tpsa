@@ -750,3 +750,35 @@ def test_const_part_on_basic_and_advanced_views() -> None:
     np.testing.assert_array_equal(tensor.const_part, [[1, 2], [0, 0]])
     assert q.const_part == 0
     assert p.const_part == 0
+
+
+@pytest.mark.parametrize('shape', [(4,), (3, 4), (2, 3, 4), (2, 2, 3, 4)])
+@pytest.mark.parametrize('ii', [0, 2, -1, np.int64(1)])
+def test_ellipsis_last_axis(shape, ii) -> None:
+    d = _descriptor()
+    parts = _components(d, int(np.prod(shape)))
+    tensor = TpsaTensor(parts, shape=shape)
+    result = tensor[..., ii]
+    expected = tensor[(slice(None),) * (len(shape) - 1) + (ii,)]
+    if len(shape) == 1:
+        assert result is expected
+    else:
+        assert isinstance(result, TpsaTensor)
+        assert isinstance(expected, TpsaTensor)
+        assert result.shape == shape[:-1]
+        assert all(a is b for a, b in zip(result.flat, expected.flat, strict=True))
+
+
+def test_ellipsis_shared_storage() -> None:
+    d = _descriptor()
+    parts = _components(d, 12)
+    tensor = TpsaTensor(parts, shape=(3, 4))
+    view = tensor[..., 2]
+    assert isinstance(view, TpsaTensor)
+    assert view.shape == (3,)
+    assert view[0] is parts[2]
+    assert view[1] is parts[6]
+    assert view[2] is parts[10]
+    replacement = d.var('tensor_x')
+    view[1] = replacement
+    assert tensor[1, 2] is replacement
