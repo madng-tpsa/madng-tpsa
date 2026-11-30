@@ -406,7 +406,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
             err_mess = 'Exactly one monomial must be supplied'
             raise ValueError(err_mess)
         mono = tuple(int(v) for v in arr)
-        comp = self.components[idx]
+        comp = self.components[idx].copy()  # copy-on-write
         if isinstance(comp, Tpsa):
             converted = complex(value)
             if converted.imag != 0:
@@ -418,6 +418,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         else:
             err_mess = f'Unsupported TPSA component type: {type(comp).__name__}'
             raise TypeError(err_mess)
+        self[idx] = comp
 
     def jacobian(self, *, wrt: DerivativeGroup = 'vars') -> TpsaTensor[TpsaSeriesT]:
         """Return the rank-two TPSA-valued Jacobian over selected inputs.

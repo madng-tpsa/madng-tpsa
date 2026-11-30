@@ -222,11 +222,9 @@ def test_native_evaluate_and_composition_on_noncontiguous_view():
     assert independent.flat == noncontiguous.flat
 
 
-def test_empty_and_unsupported_advanced_slices_are_rejected():
+def test_empty_and_unsupported_slices_are_rejected():
     _d, _q, _p, t = _example()
     with pytest.raises(IndexError, match='Empty'):
         _ = t[:, 1:1]
     with pytest.raises(TypeError, match='Boolean'):
         _ = t[True]
-    with pytest.raises(TypeError):
-        _ = t[[0, 1]]

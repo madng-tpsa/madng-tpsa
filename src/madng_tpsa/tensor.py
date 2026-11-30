@@ -436,6 +436,12 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             for idx in product(*(range(n) for n in self._shape))
         ]
 
+    @staticmethod
+    def _is_advanced_index(key: object) -> bool:
+        """Return whether the key contains an advanced index."""
+        items = key if isinstance(key, tuple) else (key,)
+        return any(isinstance(item, (list, tuple, range, np.ndarray)) for item in items)
+
     def _basic_index(self, key: object) -> tuple[int, tuple[int, ...], tuple[int, ...]]:
         """Parse NumPy-style basic indexing, returning offset/shape/strides."""
         if isinstance(key, tuple) and not key:
@@ -490,6 +496,22 @@ class TpsaTensor(Generic[TpsaSeriesT]):
                 offset += (idx % dim) * stride
         return offset, tuple(shape), tuple(strides)
 
+    def _advanced_index(self, key: object) -> np.ndarray:
+        """Return backing-storage indices for NumPy-style advanced indexing."""
+        offsets = None
+        for axis, (dim, stride) in enumerate(zip(self.shape, self._strides, strict=True)):
+            shape = (1,) * axis + (dim,) + (1,) * (self.rank - axis - 1)
+            coordinates = np.arange(dim, dtype=np.intp).reshape(shape)
+            coordinates = np.broadcast_to(coordinates, self.shape)
+            selected = coordinates[cast('Any', key)]
+            contribution = selected * stride
+            offsets = contribution if offsets is None else offsets + contribution
+        result = np.asarray(offsets, dtype=np.intp) + self._offset
+        if result.size == 0:
+            error_message = 'Empty TPSA tensors are not supported'
+            raise IndexError(error_message)
+        return result
+
     def _view(
         self, offset: int, shape: tuple[int, ...], strides: tuple[int, ...]
     ) -> TpsaTensor[TpsaSeriesT]:
@@ -506,18 +528,28 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         return view
 
     def __getitem__(self, key: object) -> TpsaSeriesT | TpsaTensor[TpsaSeriesT]:
-        """Return a TPSA or a zero-copy basic-indexing view."""
+        """Return a TPSA, a basic-indexing view, or an advanced-indexing tensor."""
+        if self._is_advanced_index(key):
+            indices = self._advanced_index(key)
+            if indices.ndim == 0:
+                return self._flat[int(indices.item())]
+            components = [self._flat[int(i)] for i in indices.flat]
+            return TpsaTensor(components, shape=indices.shape)
         offset, shape, strides = self._basic_index(key)
         if not shape:
             return self._flat[offset]
         return self._view(offset, shape, strides)
 
     def __setitem__(self, key: object, value: TpsaSeriesT | TpsaTensor[TpsaSeriesT]) -> None:
-        """Replace selected TPSAs atomically, including noncontiguous views."""
-        offset, shape, strides = self._basic_index(key)
-        target = self._view(offset, shape, strides) if shape else None
-        indices = target._storage_indices() if target is not None else [offset]
-        if target is None:
+        """Replace selected TPSAs, including advanced-indexing selections."""
+        if self._is_advanced_index(key):
+            selected = self._advanced_index(key)
+            shape = selected.shape
+            indices = [int(i) for i in selected.flat]
+        else:
+            offset, shape, strides = self._basic_index(key)
+            indices = self._view(offset, shape, strides)._storage_indices() if shape else [offset]
+        if not shape:
             if not isinstance(value, (Tpsa, ComplexTpsa)):
                 error_message = 'Expected a TPSA'
                 raise TypeError(error_message)
@@ -529,7 +561,7 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             if value.shape != shape:
                 error_message = f'Expected shape {shape}, got {value.shape}'
                 raise ValueError(error_message)
-            # Materialise before any writes: overlapping source and target are safe.
+            # Materialise before writing, to handle overlapping selections.
             replacements = tuple(value.flat)
         if any(t.descriptor is not self.descriptor for t in replacements):
             error_message = 'Descriptors must be identical'
@@ -623,6 +655,12 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             components.append('...')
         formatted = ', '.join(components)
         return f'{name}(shape={self.shape}, size={self.size}, components=[{formatted}])'
+
+    def norm(self) -> float:
+        """Return the native vector norm (sum of component coefficient norms)."""
+        if self.is_complex:
+            return float(lib.mad_ctpsa_mnrm(self.size, self.pointer_array))
+        return float(lib.mad_tpsa_mnrm(self.size, self.pointer_array))
 
     # ==================
     # === Attributes ===
@@ -733,8 +771,16 @@ class TpsaTensor(Generic[TpsaSeriesT]):
                 )
                 raise ValueError(err_mess)
             scalars = tuple(float(complex(v).real) for v in scalars)
-        for tpsa, scalar in zip(self.flat, scalars, strict=True):
-            tpsa.const_part = scalar
+        # Do not replace in place, but explicit copy-on-write
+        indices = []
+        replacements = []
+        for idx, scalar in zip(self._storage_indices(), scalars, strict=True):
+            tpsa = self._flat[idx]
+            replacement = tpsa.copy()
+            replacement.const_part = scalar
+            indices.append(idx)
+            replacements.append(replacement)
+        self._storage.replace(indices, replacements)
 
     @property
     def is_complex(self) -> bool:
