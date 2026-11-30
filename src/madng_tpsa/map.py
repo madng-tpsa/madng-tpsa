@@ -80,7 +80,10 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     polynomials. Unspecified components retain their identity
     values.
 
-    The constructor syntax is inherited from `TpsaVector`.
+    The constructor syntax and ownership rules are inherited from `TpsaVector`.
+    Supplied TPSA components are retained by reference. Map-level coefficient
+    setters replace modified copies; direct mutations of a scalar component
+    affect all its aliases. Use ``copy()`` for independent coefficients.
 
     Examples
     --------
@@ -139,7 +142,13 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
 
     @property
     def pointer_array_with_params(self) -> ffi.CData:
-        """Return a full C array of pointers to the map's TPSAs, including parameters."""
+        """Borrow pointers to the map outputs and internal parameter identities.
+
+        The array does not own the TPSAs. Keep the map alive, reacquire after
+        component replacement, and do not retain, modify or free its entries.
+        Treat the appended parameter identities as read-only: native writes
+        would corrupt subsequent symbolic map operations.
+        """
         return ffi.new('void*[]', [t.ptr for t in (*self.flat, *self._params)])
 
     # ======================

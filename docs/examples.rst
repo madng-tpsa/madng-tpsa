@@ -40,7 +40,10 @@ parameter derivatives and mixed partials.
 
 ``06_public_api_walkthrough.py`` surveys conversion, serialization, views,
 mathematical functions, tensor substitutions (including NumPy arrays), and
-additional public map/tensor operations.
+additional public map/tensor operations. It also demonstrates the two levels
+of sharing (tensor slots and scalar TPSAs), protected tensor-level setters,
+advanced-indexing selections, object arrays, and independent polynomial copies.
+See :ref:`tpsa-ownership` before mutating shared TPSAs.
 
 .. literalinclude:: ../examples/06_public_api_walkthrough.py
    :language: python

@@ -29,7 +29,15 @@ from .errors import TpsaError
 
 
 class Tpsa(_TpsaBase[float, SupportsFloat]):
-    """A truncated power series in the algebraic space defined by a descriptor."""
+    """A truncated power series in the algebraic space defined by a descriptor.
+
+    Scalar TPSAs are mutable and own their native coefficient allocation.
+    Assignment to another Python name or insertion into a tensor does not
+    copy that allocation. ``const_part``, ``set()``, ``update()`` and
+    ``clear()`` modify the scalar itself and are visible through all aliases.
+    Use ``copy()``, ``copy.copy()`` or ``copy.deepcopy()`` for an independent
+    scalar with the same descriptor.
+    """
 
     __slots__ = ('_descriptor', '_ptr', '__weakref__')
 
@@ -122,7 +130,11 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
 
     @property
     def ptr(self) -> Any:
-        """Low-level TPSA pointer for consumers marshalling across an ABI."""
+        """Borrow the native TPSA pointer; keep this scalar alive while using it.
+
+        Do not free it or adopt it into another owning wrapper. Native writes
+        mutate this scalar and all aliases, including tensor components.
+        """
         return self._ptr
 
     @property
@@ -149,7 +161,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
 
     @const_part.setter
     def const_part(self, value: SupportsFloat) -> None:
-        """Set the constant coefficient."""
+        """Mutate this scalar's constant coefficient, including all its aliases."""
         lib.mad_tpsa_seti(self._ptr, 0, 0.0, float(value))
 
     def get(self, monomial: Iterable[int]) -> float:

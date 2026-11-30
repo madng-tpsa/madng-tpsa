@@ -52,8 +52,31 @@ Conversion and inspection
    saved = named.to_dict()
    restored = TpsaMap.from_dict(saved)
 
-``set_coefficient`` updates the selected component in place. ``const_part`` is
-a writable array-shaped property.
+Ownership and mutation follow :ref:`tpsa-ownership`. The map stores supplied
+TPSAs by reference. The ``components`` tuple and ``named_components`` mapping
+are snapshots of mutable scalar references; neither freezes coefficients.
+``set_coefficient()`` and assignment to ``const_part`` modify the map by
+replacing affected slots with modified TPSA copies. External scalar aliases
+and advanced selections retaining old references are not updated; basic views
+observe replacements. Conversely, direct scalar mutation such as
+``named.p.const_part = 1`` affects all aliases of that scalar. Use
+``named.copy()`` when coefficients must be independent.
+
+.. code-block:: python
+
+   sample = TpsaMap([q, p], descriptor=d)
+   old = sample.p
+   sample.set_coefficient('p', (0, 0, 0), 2.)
+   assert old is p and p.const_part == 0.
+   assert sample.p == p + 2
+   assert sample.p is not old
+
+   # Use a private scalar for an intentional shared-scalar mutation.
+   private = p.copy()
+   sample[1] = private
+   sample.p.const_part = 3.
+   assert private.const_part == 3.
+   assert p.const_part == 0.
 
 ``change_descriptor`` converts a complete map to another compatible descriptor,
 including the output coordinate ordering; ``extend_descriptor`` inserts identity

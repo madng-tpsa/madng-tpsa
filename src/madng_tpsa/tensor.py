@@ -174,11 +174,37 @@ class TpsaTensor(Generic[TpsaSeriesT]):
     """Multidimensional collection of TPSA components.
 
     TpsaTensor supports NumPy-style indexing, slicing, and transposition.
-    Basic indexing and transposition produce lightweight views sharing the
-    underlying TPSA objects, without copying their polynomial coefficients.
-
     Tensor operations include elementwise arithmetic, matrix multiplication,
     general contractions, and polynomial-map composition.
+
+    Notes
+    -----
+    Two distinct levels of sharing are possible: tensor storage (the slots
+    holding TPSA references), and the mutable scalar TPSAs held in those slots.
+
+    Construction and component assignment retain references to supplied TPSAs
+    without copying coefficients. Repeated inputs can therefore refer to the
+    same scalar object. Mixed real/complex construction allocates promoted
+    copies of the real inputs but retains the existing complex objects.
+
+    Basic non-scalar indexing and transposition share tensor storage; replacing
+    a component through such a view also replaces it in the parent. Advanced
+    non-scalar indexing allocates new slots but retains the selected scalar
+    references. Full integer indexing, iteration of rank-one tensors, ``flat`` and
+    ``to_nparray()`` expose the actual mutable TPSAs, not independent copies.
+
+    Tensor-level coefficient setters (``const_part`` and, on vectors,
+    ``set_coefficient()``) copy the affected scalar TPSAs before replacing the
+    slots. They do not mutate external scalar aliases or unrelated slots, even
+    if the same scalar was supplied more than once. Basic views still update
+    their parent; advanced-indexed tensors do not. References obtained before
+    replacement keep referring to the old scalar objects.
+
+    Direct scalar mutation, e.g. ``tensor[0].const_part = 1`` for a rank-one
+    tensor, deliberately bypasses this protection and affects every reference
+    to that scalar. Use ``copy()`` for independent coefficients and storage.
+    Python's ``copy.copy()`` and ``copy.deepcopy()`` also make independent
+    polynomial copies; the descriptor is shared, not duplicated.
     """
 
     __slots__ = (
@@ -227,6 +253,8 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
         All components must share the same Descriptor. If any component is a
         ComplexTpsa, all real components are automatically promoted to complex.
+        The tensor retains the original scalar references except for promoted
+        real inputs. Use ``copy()`` if independent coefficients are required.
 
         Parameters
         ----------
@@ -343,7 +371,9 @@ class TpsaTensor(Generic[TpsaSeriesT]):
     def _parse_dict(
         cls, dct: dict[str, Any]
     ) -> tuple[Descriptor, tuple[int], Sequence[TpsaSeries]]:
-        """Parse and validate a dict representing the tensor."""
+        """Parse and validate a tensor dictionary without consuming it."""
+        # Only the top-level keys are popped; nested parsers are read-only.
+        dct = dct.copy()
         class_name = dct.pop('__class__', None)
         if cls.__name__ != class_name:
             err_mess = f'Wrong dict: expected class {cls.__name__}, got {class_name}'
@@ -385,7 +415,7 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
     @classmethod
     def from_dict(cls, dct: dict[str, Any]) -> Self:
-        """Instantiate a TpsaTensor from a dictionary representation."""
+        """Restore independent coefficients without modifying the input dictionary."""
         _, shape, tpsa_flat = cls._parse_dict(dct)
         return cls(tpsa_flat, shape=shape)
 
@@ -405,8 +435,27 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         return dct
 
     def copy(self) -> Self:
-        """Return an independent copy of the tensor."""
+        """Return independent storage and an independent TPSA for each slot.
+
+        Copy only the logical components of this tensor or view, in row-major
+        order. Repeated references become separate copies. The descriptor is
+        shared and the concrete built-in container type is preserved.
+        """
         return self._new_like([tpsa.copy() for tpsa in self.flat])
+
+    def __copy__(self) -> Self:
+        """Use the safe polynomial-copy semantics of ``copy()``."""
+        return self.copy()
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        """Copy polynomial values, retaining the common descriptor.
+
+        As with ``copy()``, each slot gets its own TPSA. Internal scalar alias
+        relationships are deliberately not reproduced.
+        """
+        result = self.copy()
+        memo[id(self)] = result
+        return result
 
     def change_descriptor(
         self,
@@ -528,7 +577,14 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         return view
 
     def __getitem__(self, key: object) -> TpsaSeriesT | TpsaTensor[TpsaSeriesT]:
-        """Return a TPSA, a basic-indexing view, or an advanced-indexing tensor."""
+        """Select components without copying polynomial coefficients.
+
+        A scalar result is the actual stored TPSA. Basic non-scalar indexing
+        shares storage; advanced non-scalar indexing creates independent
+        storage but retains scalar references, including repeated indices.
+        Direct scalar mutations are visible through all aliases. Use
+        ``copy()`` on the result for coefficient independence.
+        """
         if self._is_advanced_index(key):
             indices = self._advanced_index(key)
             if indices.ndim == 0:
@@ -541,7 +597,13 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         return self._view(offset, shape, strides)
 
     def __setitem__(self, key: object, value: TpsaSeriesT | TpsaTensor[TpsaSeriesT]) -> None:
-        """Replace selected TPSAs, including advanced-indexing selections."""
+        """Replace selected references, including advanced-indexing selections.
+
+        No coefficients are copied or modified. Basic views observe the slot
+        replacements. The RHS retains its references, so later direct scalar
+        mutation may affect both operands. Overlapping selections are safe:
+        RHS references are collected before replacing any target slots.
+        """
         if self._is_advanced_index(key):
             selected = self._advanced_index(key)
             shape = selected.shape
@@ -683,7 +745,12 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
     @property
     def flat(self) -> tuple[TpsaSeriesT, ...]:
-        """Tuple view on the tensor's TPSAs as a flattened sequence."""
+        """Return a tuple of current scalar references in logical C order.
+
+        The tuple is a snapshot of the references, not a live slot view or a
+        polynomial copy. Its TPSAs are mutable and may be shared. Replacing
+        tensor slots later does not update a previously obtained tuple.
+        """
         return tuple(self._flat[i] for i in self._storage_indices())
 
     @property
@@ -693,11 +760,18 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
     @property
     def pointer_array(self) -> ffi.CData:
-        """Return a length-aware CFFI array in logical view order.
+        """Return a borrowed CFFI array of native pointers in logical view order.
 
         Full C-contiguous owners share the backing array. For all other views,
         construct and cache a packed array of TPSA pointers. No TPSAs are copied.
         The cache is invalidated after a replacement through any sibling view.
+
+        The pointer array does not own the scalar allocations. Keep the tensor
+        alive for the native call; do not retain the array across component
+        replacement (including coefficient setters), or write/free its entries.
+        A backing array may be updated in place; an old packed array may
+        contain dangling pointers. Reacquire this property before each call.
+        Native writes to scalar coefficients bypass tensor-level protection.
         """
         if (
             self._offset == 0
@@ -749,13 +823,21 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
     @property
     def const_part(self) -> np.ndarray:
-        """Return the constant part for each of the tensor's TPSAs."""
+        """Return an independent numerical array of constant coefficients.
+
+        Assign a scalar or a matching-shape array to update the tensor. The
+        setter copies each selected TPSA, sets its constant coefficient and
+        replaces the corresponding storage slot. External scalar references
+        and unrelated slots remain unchanged. Basic views update their parent;
+        advanced-indexed tensors have independent slots. Mutating the returned
+        NumPy array alone does not update the tensor.
+        """
         dtype = complex if self.is_complex else float
         return np.asarray([tpsa.const_part for tpsa in self.flat], dtype=dtype).reshape(self.shape)
 
     @const_part.setter
     def const_part(self, value: Scalar | Sequence[Scalar]) -> None:
-        """Set the constant part of every tensor component."""
+        """Set constants by copying affected TPSAs and replacing storage slots."""
         values = np.asarray(value)
         if values.ndim == 0:
             values = np.full(self.shape, values.item())
@@ -1120,7 +1202,12 @@ class TpsaTensor(Generic[TpsaSeriesT]):
     # ========================
 
     def to_nparray(self):
-        """Return a numpy array of the tensor's components."""
+        """Return an independent object array containing shared scalar TPSAs.
+
+        Assigning an array element does not replace a tensor slot. Mutating a
+        TPSA held in the array does affect its other aliases. Use
+        ``tensor.copy().to_nparray()`` for independent polynomial coefficients.
+        """
         return np.reshape(self.flat, self.shape)
 
     def transpose(self, *axes: int) -> TpsaTensor[TpsaSeriesT]:

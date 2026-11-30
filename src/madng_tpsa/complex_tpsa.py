@@ -28,7 +28,15 @@ from .tpsa import Tpsa
 
 
 class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
-    """A complex truncated power series on a :class:`Descriptor`."""
+    """A complex truncated power series on a :class:`Descriptor`.
+
+    Scalar TPSAs are mutable and own their native coefficient allocation.
+    Assignment to another Python name or insertion into a tensor does not
+    copy that allocation. ``const_part``, ``set()``, ``update()`` and
+    ``clear()`` modify the scalar itself and are visible through all aliases.
+    Use ``copy()``, ``copy.copy()`` or ``copy.deepcopy()`` for an independent
+    scalar with the same descriptor.
+    """
 
     __slots__ = ('_descriptor', '_ptr', '__weakref__')
 
@@ -131,7 +139,11 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
 
     @property
     def ptr(self) -> Any:
-        """Low-level CTPSA pointer for consumers marshalling across an ABI."""
+        """Borrow the native TPSA pointer; keep this scalar alive while using it.
+
+        Do not free it or adopt it into another owning wrapper. Native writes
+        mutate this scalar and all aliases, including tensor components.
+        """
         return self._ptr
 
     @property
@@ -158,7 +170,7 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
 
     @const_part.setter
     def const_part(self, value: SupportsFloat | SupportsComplex) -> None:
-        """Set the constant coefficient."""
+        """Mutate this scalar's constant coefficient, including all its aliases."""
         self._seti(0, complex(value))
 
     def _geti(self, index: int) -> complex:

@@ -269,7 +269,17 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
 
     @abstractmethod
     def copy(self) -> Self:
-        """Return an independent copy of this TPSA."""
+        """Return an independent native allocation with the same coefficients."""
+
+    def __copy__(self) -> Self:
+        """Copy the native TPSA, never just the owning Python wrapper."""
+        return self.copy()
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        """Copy the native TPSA while retaining its shared descriptor."""
+        result = self.copy()
+        memo[id(self)] = result
+        return result
 
     @abstractmethod
     def _derivative_from_orders(self, orders: tuple[int, ...]) -> Self:

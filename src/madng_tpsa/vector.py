@@ -54,6 +54,13 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
     and vector fields, without assigning either interpretation to
     the components.
 
+    Ownership follows ``TpsaTensor``: supplied scalar TPSAs are retained by
+    reference (unless real-to-complex promotion is needed). Named attributes,
+    integer indexing, ``components`` and ``named_components`` expose mutable
+    scalar objects. Vector-level ``const_part`` and ``set_coefficient()``
+    replace modified copies, whereas direct scalar mutation affects aliases.
+    Use ``copy()`` to obtain independent coefficient storage.
+
     Examples
     --------
     >>> d = Descriptor(var_names=('x', 'px'), order=4)
@@ -245,7 +252,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
 
     @classmethod
     def from_dict(cls, dct: dict[str, Any]) -> Self:
-        """Instantiate a TpsaVector from a dictionary representation."""
+        """Restore independent coefficients without modifying the input dictionary."""
         _, _, tpsa_flat = cls._parse_dict(dct)
         return cls(tpsa_flat)
 
@@ -309,7 +316,11 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         return self._new_like(cast('Sequence[TpsaSeriesT]', components))
 
     def __getattr__(self, name: str) -> TpsaSeriesT:
-        """Access the coordinate TPSAs by coordinate name."""
+        """Return the actual mutable coordinate TPSA, not a copy.
+
+        Mutating it directly affects every alias of that scalar. A reference
+        retained before vector-level replacement still refers to the old TPSA.
+        """
         try:
             names = object.__getattribute__(self, '_component_names')
             i = names.index(name)
@@ -339,12 +350,21 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
 
     @property
     def components(self) -> tuple[TpsaSeriesT, ...]:
-        """Complete coordinate-output TPSAs, in descriptor order."""
+        """Return a tuple of mutable scalar references in descriptor order.
+
+        The tuple itself is immutable, but its TPSAs are not. This is a
+        snapshot of the current references, not a live slot view.
+        """
         return self.flat
 
     @property
     def named_components(self) -> Mapping[str, TpsaSeriesT]:
-        """Read-only mapping of output names to mutable TPSA components."""
+        """Return a read-only snapshot mapping names to mutable TPSA references.
+
+        The mapping cannot be reassigned, but its values can be mutated.
+        After a vector-level replacement, reacquire the mapping for the new
+        references. Use ``copy()`` for independent scalar values.
+        """
         return MappingProxyType(dict(zip(self.component_names, self.components, strict=True)))
 
     # =======================
@@ -399,7 +419,13 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         monomial: Sequence[int] | np.ndarray,
         value: Scalar,
     ) -> None:
-        """Set a coefficient of an output series, preserving its real/complex type."""
+        """Set a coefficient by replacing a modified copy of the output TPSA.
+
+        Preserve the real/complex type. Shared-storage views observe the
+        replacement, but other containers and previously obtained scalar
+        references retain the original coefficients. This differs from
+        calling ``set()`` directly on a coordinate TPSA.
+        """
         idx = self._component_index(component)
         arr = self._monomial_rows(monomial)
         if arr.ndim != 1:
@@ -602,7 +628,10 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
     def __getitem__(self, key: object) -> TpsaSeriesT | TpsaTensor[TpsaSeriesT]: ...
 
     def __getitem__(self, key: object) -> TpsaSeriesT | TpsaTensor[TpsaSeriesT]:
-        """Overload __getitem__. Only for typing."""
+        """Return a mutable scalar, shared-storage view, or advanced selection.
+
+        See ``TpsaTensor.__getitem__`` for the ownership and copying rules.
+        """
         return super().__getitem__(key)
 
 
@@ -616,7 +645,10 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
     Unlike `TpsaMap`, scalar values represent constant vector
     components, and unspecified components are zero.
 
-    The constructor syntax is inherited from `TpsaVector`.
+    The constructor syntax and ownership rules are inherited from `TpsaVector`.
+    Explicit TPSA inputs are shared by reference; vector-level coefficient
+    setters replace modified copies. Direct mutations of scalar components
+    can affect external aliases. Use ``copy()`` for independent coefficients.
 
     Examples
     --------
