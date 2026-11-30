@@ -7,7 +7,7 @@ from madng_tpsa import ComplexTpsa, Descriptor, Tpsa, TpsaMap, TpsaVectorField
 
 @pytest.mark.parametrize('complex_needed', [False, True])
 def test_parameter_pointer_cache(complex_needed):
-    d = Descriptor(variables=('x', 'px'), parameters=('k',), order=3, param_order=2)
+    d = Descriptor(var_names=('x', 'px'), param_names=('k',), order=3, param_order=2)
     x, px = d.vars()
     if complex_needed:
         x, px = 1j * x, 1j * px
@@ -33,14 +33,14 @@ def test_parameter_pointer_cache(complex_needed):
 
 
 def test_parameter_free_pointer_cache():
-    d = Descriptor(variables=('x', 'px'), order=3)
+    d = Descriptor(var_names=('x', 'px'), order=3)
     m = TpsaMap(d)
     assert m.pointer_array_with_params is m.pointer_array
 
 
 def test_actual_descriptor_union_and_complex_promotion():
-    da = Descriptor(variables=('x', 'px'), parameters=('k',), order=3, param_order=2)
-    db = Descriptor(variables=('x', 'px'), parameters=('q',), order=3, param_order=2)
+    da = Descriptor(var_names=('x', 'px'), param_names=('k',), order=3, param_order=2)
+    db = Descriptor(var_names=('x', 'px'), param_names=('q',), order=3, param_order=2)
     x, _ = da.vars()
     (k,) = da.params()
     (q,) = db.params()
@@ -48,6 +48,6 @@ def test_actual_descriptor_union_and_complex_promotion():
     right = TpsaVectorField([1j * q, db.complex_zero()])
     out = left.lie_bracket(right)
     assert out.is_complex
-    assert out.descriptor.parameters == ('k', 'q')
+    assert out.descriptor.param_names == ('k', 'q')
     assert out[0].monomial_coeffs(tol=0)[(0, 0, 1, 1)] == pytest.approx(-1j)
     assert not left.is_complex

@@ -252,19 +252,19 @@ def native(tmp_path_factory):
 
 
 class Descriptor:
-    def __init__(self, ffi, lib, *, variables=('x', 'px'), parameters=(), order=4):
+    def __init__(self, ffi, lib, *, var_names=('x', 'px'), param_names=(), order=4):
         self.ffi, self.lib = ffi, lib
-        self.variables, self.parameters, self.order = variables, parameters, order
+        self.var_names, self.param_names, self.order = var_names, param_names, order
         self.union_calls = 0
 
     @property
     def num_params(self):
-        return len(self.parameters)
+        return len(self.param_names)
 
     def params(self):
         return [
             Tpsa(self.ffi.gc(self.lib.make_tpsa(1), self.lib.free_tpsa), self)
-            for _ in self.parameters
+            for _ in self.param_names
         ]
 
     def zero(self, *, order=None):
@@ -277,12 +277,12 @@ class Descriptor:
 
     def union(self, other):
         self.union_calls += 1
-        params = tuple(dict.fromkeys(self.parameters + other.parameters))
+        params = tuple(dict.fromkeys(self.param_names + other.param_names))
         return Descriptor(
             self.ffi,
             self.lib,
-            variables=self.variables,
-            parameters=params,
+            var_names=self.var_names,
+            param_names=params,
             order=max(self.order, other.order),
         )
 
@@ -349,11 +349,11 @@ class TpsaTensor:
         return x.to_complex()
 
 
-def mock_aligner(left, right, *, extend_left, extend_right, reorder_variables):
+def mock_aligner(left, right, *, extend_left, extend_right, allow_var_reordering):
     """Align mock objects; the real package aligner only accepts real package types."""
-    if left.descriptor.variables != right.descriptor.variables:
-        if not reorder_variables or set(left.descriptor.variables) != set(
-            right.descriptor.variables
+    if left.descriptor.var_names != right.descriptor.var_names:
+        if not allow_var_reordering or set(left.descriptor.var_names) != set(
+            right.descriptor.var_names
         ):
             raise ValueError('Incompatible descriptor variables')
     common = left.descriptor
@@ -441,14 +441,14 @@ def test_tensor_fast_path_and_allocation(native):
 
 def test_descriptor_union_and_complex_promotion(native):
     ffi, lib, fs = native
-    left_d = Descriptor(ffi, lib, parameters=('k',))
-    right_d = Descriptor(ffi, lib, parameters=('q',))
+    left_d = Descriptor(ffi, lib, param_names=('k',))
+    right_d = Descriptor(ffi, lib, param_names=('q',))
     left = TpsaTensor(make_series(native, [3, 4], descriptor=left_d), ffi)
     right = TpsaTensor(make_series(native, [1, 2], descriptor=right_d, _complex=True), ffi)
     result = fs['mad_tpsa_liebra'](left, right)
     assert len(result) == 2
     assert all(type(x) is ComplexTpsa for x in result)
-    assert result[0].descriptor.parameters == ('k', 'q')
+    assert result[0].descriptor.param_names == ('k', 'q')
     assert get_values(native, result) == [102, 102]
     assert left_d.union_calls == 1
     assert left.is_complex is False  # Original inputs not mutated
@@ -586,7 +586,7 @@ def test_explicit_binding(native):
 @pytest.mark.parametrize('complex_needed', [False, True])
 def test_parameter_aware_layouts(native, complex_needed):
     ffi, lib, _ = native
-    d = Descriptor(ffi, lib, parameters=('k',))
+    d = Descriptor(ffi, lib, param_names=('k',))
     a = TpsaTensor(make_series(native, [10, 20, 30], descriptor=d, _complex=complex_needed), ffi)
     b = TpsaTensor(make_series(native, [5, 7], descriptor=d, _complex=complex_needed), ffi)
     compose = MadngFunction(
@@ -628,14 +628,14 @@ def test_wrapper_tags_are_stable():
 
 def test_three_operand_alignment(native):
     ffi, lib, _ = native
-    ds = [Descriptor(ffi, lib, parameters=(name,)) for name in ('k', 'q', 'r')]
+    ds = [Descriptor(ffi, lib, param_names=(name,)) for name in ('k', 'q', 'r')]
     x, y, z = [
         make_series(native, [i + 1], descriptor=d, _complex=i == 1)[0] for i, d in enumerate(ds)
     ]
     fn = MadngFunction(EXTRA_HEADERS[0], ffi=ffi, lib=lib)
     result = fn(x, y, z)
     assert type(result) is ComplexTpsa
-    assert result.descriptor.parameters == ('k', 'q', 'r')
+    assert result.descriptor.param_names == ('k', 'q', 'r')
     assert get_values(native, [result]) == [106]
     assert x.descriptor is ds[0] and z.descriptor is ds[2]
     with pytest.raises(ValueError, match='complex'):

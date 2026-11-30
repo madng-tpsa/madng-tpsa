@@ -8,7 +8,7 @@ from madng_tpsa import Descriptor, TpsaTensor
 
 def test_generated_evaluate_real_complex_and_batching():
     """Evaluate tensors directly into correctly shaped NumPy arrays."""
-    desc = Descriptor(variables=('x', 'px'), parameters=('k',), order=3, param_order=2)
+    desc = Descriptor(var_names=('x', 'px'), param_names=('k',), order=3, param_order=2)
     x, px = desc.vars()
     (k,) = desc.params()
     # Six components but only two descriptor variables: multiple native calls.
@@ -27,7 +27,8 @@ def test_generated_evaluate_real_complex_and_batching():
         [coords[0] + 2j * coords[1], coords[1] + 1j * params[0], 1j * coords[0]],
     )
 
-    with pytest.warns(UserWarning, match='complex coordinates'):
+    with pytest.warns(UserWarning, match='at complex values'):
         promoted = tensor.evaluate([1.5 + 0.25j, -0.25], [0.7])
     assert promoted.dtype == np.complex128
+    assert not tensor.is_complex
     np.testing.assert_allclose(promoted[0, :], [1.5 + 0.25j, -0.25, 0.7])

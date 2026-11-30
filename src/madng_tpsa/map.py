@@ -12,10 +12,18 @@ from typing import TYPE_CHECKING, cast, overload
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from ._typing import MapSeriesT, NormDefinition, Scalar, SelectionValue, TpsaSeries
+    from ._typing import (
+        MapSeriesT,
+        NormDefinition,
+        Scalar,
+        SelectionValue,
+        SubstitutionGroup,
+        TpsaSeries,
+    )
     from .descriptor import Descriptor
     from .tpsa import Tpsa
 
+from collections import defaultdict
 from numbers import Integral
 
 import numpy as np
@@ -39,6 +47,12 @@ def symplectic_unit_matrix(n: int) -> np.ndarray:
     return np.kron(np.eye(n // 2), s2)
 
 
+def symplectic_unit_tensor(n: int, descriptor: Descriptor) -> TpsaTensor:
+    """Canonical symplectic tensor for n phase-space variables."""
+    s = symplectic_unit_matrix(n)
+    return TpsaTensor([[descriptor.constant(float(value)) for value in row] for row in s])
+
+
 def _matrix_norm(matrix: np.ndarray, norm: NormDefinition):
     if norm == 'max_abs':
         return np.max(np.abs(matrix))
@@ -48,8 +62,10 @@ def _matrix_norm(matrix: np.ndarray, norm: NormDefinition):
         return float(np.linalg.norm(matrix, ord='fro') / np.sqrt(matrix.shape[0]))
     if norm == 'spectral':
         return np.linalg.norm(matrix, ord=2)
-    err_mess = "Argument 'norm' needs to be one of ['max_abs', 'frobenius', "
-    err_mess += "'relative_frobenius', 'spectral']"
+    err_mess = (
+        "Argument 'norm' needs to be one of ['max_abs', 'frobenius', "
+        "'relative_frobenius', 'spectral']"
+    )
     raise ValueError(err_mess)
 
 
@@ -65,7 +81,10 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     polynomials. Unspecified components retain their identity
     values.
 
-    The constructor syntax is inherited from `TpsaVector`.
+    The constructor syntax and ownership rules are inherited from `TpsaVector`.
+    Supplied TPSA components are retained by reference. Map-level coefficient
+    setters replace modified copies; direct mutations of a scalar component
+    affect all its aliases. Use ``copy()`` for independent coefficients.
 
     Examples
     --------
@@ -73,8 +92,8 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
 
     >>> from madng_tpsa import Descriptor, TpsaMap
     >>> d = Descriptor(
-    ...     variables=('x', 'px', 'y', 'py'),
-    ...     parameters=('k',),
+    ...     var_names=('x', 'px', 'y', 'py'),
+    ...     param_names=('k',),
     ...     order=4,
     ... )
     >>> M = TpsaMap(d)
@@ -130,7 +149,10 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     def pointer_array_with_params(self) -> ffi.CData:
         """Return a cached pointer array including parameter identity TPSAs.
 
-        As with pointer_array, reacquire it after replacing components.
+        The array does not own the TPSAs. Keep the map alive, reacquire after
+        component replacement, and do not retain, modify or free its entries.
+        Treat the appended parameter identities as read-only: native writes
+        would corrupt subsequent symbolic map operations.
         """
         if not self._params:
             return self.pointer_array
@@ -148,18 +170,20 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
 
     def non_symplectic_residual(
         self,
-        coordinates: Sequence[Scalar] | np.ndarray | None = None,
+        var_values: Sequence[Scalar] | np.ndarray | None = None,
         *,
-        parameters: Sequence[Scalar] | np.ndarray | None = None,
+        param_values: Sequence[Scalar] | np.ndarray | None = None,
         norm: NormDefinition = 'max_abs',
     ) -> float:
         """Norm of J.T @ S @ J - S at a phase-space point."""
-        jj = self.evaluate_jacobian(coordinates=coordinates, parameters=parameters)
+        jj = self.evaluate_jacobian(var_values=var_values, param_values=param_values)
         ss = symplectic_unit_matrix(self.num_vars)
         res = jj.T @ ss @ jj - ss
         return _matrix_norm(res, norm)
 
-    def non_symplectic_coeffs_by_degree(self, norm: NormDefinition = 'max_abs') -> dict[int, float]:
+    def non_symplectic_coeffs_by_degree(
+        self, norm: NormDefinition = 'max_abs', *, show_params: bool | None = None
+    ) -> tuple[dict[int, float], dict[int | tuple[int, int], float]]:
         """Maximum coefficient-matrix norm per phase-space degree.
 
         Tests formal symplecticity through order N-1.
@@ -175,24 +199,23 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
 
         for idx, component in enumerate(res.flat):
             i, j = divmod(idx, n)
+            for mono, coeff in component.monomial_coeffs(tol=0).items():
+                if mono not in matrices:
+                    matrices[mono] = np.zeros((n, n), dtype=dtype)
+                matrices[mono][i, j] = coeff
 
-            for monomial, coeff in component.monomial_coeffs(tol=0).items():
-                if monomial not in matrices:
-                    matrices[monomial] = np.zeros((n, n), dtype=dtype)
-
-                matrices[monomial][i, j] = coeff
-
-        # Maximum norm per phase-space degree.
-        result = dict.fromkeys(range(self.truncation_order), 0.0)
+        if show_params is None:
+            show_params = self.num_params > 0
+        result = defaultdict(float)
+        worst_monomials = {}
         for monomial, matrix in matrices.items():
-            degree = sum(monomial[:n])
-            if degree in result:
-                result[degree] = max(
-                    result[degree],
-                    _matrix_norm(matrix, norm),
-                )
+            degree = (sum(monomial[:n]), sum(monomial[n:])) if show_params else sum(monomial[:n])
+            error = _matrix_norm(matrix, norm)
+            if error > result[degree]:
+                result[degree] = error
+                worst_monomials[degree] = monomial
 
-        return result
+        return dict(sorted(result.items())), worst_monomials
 
     # We define the composition operators here, because every composition
     # always involves a map. We use << (lshift) to represent regular
@@ -465,7 +488,7 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
             err_mess = 'Pullback requires a scalar TPSA'
             raise TypeError(err_mess)
         left, right, _ = _align_descriptors(
-            self, function, extend_left=True, extend_right=False, reorder_variables=True
+            self, function, extend_left=True, extend_right=False, allow_var_reordering=True
         )
         return TpsaTensor([right]).compose(left).flat[0]
 
@@ -480,3 +503,16 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     def compose(self, other: TpsaMap[MapSeriesT]) -> TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]:
         """Compose full coordinate maps, preserving the TpsaMap result type."""
         return cast('TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]', super().compose(other))
+
+    def substitute(
+        self,
+        var_subs: SubstitutionGroup | None = None,
+        param_subs: SubstitutionGroup | None = None,
+        /,
+        **substitutions: Scalar | TpsaSeries,
+    ) -> TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]:
+        """Substitute variables and parameters, preserving the map type."""
+        return cast(
+            'TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]',
+            super().substitute(var_subs, param_subs, **substitutions),
+        )

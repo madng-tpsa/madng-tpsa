@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from typing import Any, SupportsComplex, SupportsFloat
 
     import numpy as np
+    from numpy.typing import NDArray
 
     from ._tpsa_base import _TpsaBase
     from .complex_tpsa import ComplexTpsa
@@ -17,12 +18,15 @@ if TYPE_CHECKING:
     Scalar: TypeAlias = SupportsFloat | SupportsComplex
     SelectionValue: TypeAlias = bool | int | np.integer[Any]
     TpsaSeries: TypeAlias = Tpsa | ComplexTpsa
-    # A bare all-integer sequence of full descriptor length denotes exponent orders.
-    # For explicit numeric coordinate indices, use a nested (index, multiplicity) pair.
-    DerivativeSpec: TypeAlias = int | str | Tpsa | Sequence[int | str | tuple[int | str, int]]
+    # A positional derivative argument is one direction, optionally with a multiplicity.
+    DerivativeDirection: TypeAlias = int | np.integer[Any] | str | Tpsa | ComplexTpsa
+    DerivativeSpec: TypeAlias = DerivativeDirection | tuple[DerivativeDirection, int]
+    DerivativeGroup: TypeAlias = Literal['vars', 'params', 'all']
 
     T = TypeVar('T')
-    Nested: TypeAlias = 'Sequence[T | Nested[T]]'
+    ArraySequence: TypeAlias = Sequence[T] | NDArray[Any]
+    SubstitutionGroup: TypeAlias = Scalar | TpsaSeries | ArraySequence[Scalar | TpsaSeries]
+    Nested: TypeAlias = 'ArraySequence[T | Nested[T]]'
 
 # Need the following declared type variables at runtime.
 

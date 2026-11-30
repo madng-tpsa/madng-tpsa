@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Generic, TypeAlias, TypeVar, cast
+from typing import TYPE_CHECKING, Generic, Literal, TypeAlias, TypeVar, cast, overload
 
 if TYPE_CHECKING:
-    import builtins  # To be able to define method 'str' on the class
     from collections.abc import Iterable, Mapping, Sequence
     from typing import Any, Self
 
     from numpy.typing import DTypeLike
 
-    from .tpsa import Tpsa
+    from ._typing import DerivativeDirection
+    from .formatting import FormatStringStyle, FormatStyle, LatexExpression, PrintableTable
 
 import json
 import operator
-import warnings
 from abc import ABC, abstractmethod
 from numbers import Integral
 
@@ -41,7 +40,8 @@ def _match_labels(
 ) -> list[int | None]:
     """Map old indices to new indices, or None if absent.
 
-    if res = _match_labels(old, new) then old = [new[i] for i in res]
+    With no renaming and no missing labels, this reduces to
+    `old_labels == [new_labels[i - offset] for i in res]`.
     """
     rename = dict(rename or {})
     if len(set(old_labels)) != len(old_labels):
@@ -110,9 +110,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
     def __init__(self, descriptor: Descriptor, truncation_order: int | None = None) -> None:
         """Initialize the TPSA object with a descriptor and an optional truncation order."""
 
-    def to_dict(
-        self, *, store_descriptor: bool = True, tol: float = 1e-14
-    ) -> dict[builtins.str, Any]:
+    def to_dict(self, *, store_descriptor: bool = True, tol: float = 1e-14) -> dict[str, Any]:
         """Return a dictionary representation of the TPSA series."""
         dct = {'__class__': self.__class__.__name__}
         if store_descriptor:
@@ -123,26 +121,26 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         return dct
 
     @classmethod
-    def from_dict(cls, dct: dict[builtins.str, Any], descriptor: Descriptor | None = None) -> Self:
+    def from_dict(cls, dct: dict[str, Any], descriptor: Descriptor | None = None) -> Self:
         """Instantiate a Tpsa from a dictionary representation."""
         class_name = dct.get('__class__')
         if cls.__name__ != class_name:
             err_mess = f'Wrong dict: expected class {cls.__name__}, got {class_name}'
             raise ValueError(err_mess)
-        desc = dct.get('descriptor')
-        if desc is None:
+        desc_dict = dct.get('descriptor')
+        if desc_dict is not None:
+            desc_from_dict = Descriptor.from_dict(desc_dict)
             if descriptor is None:
-                err_mess = 'Descriptor is missing in the dictionary. Please provide it '
-                err_mess += "explicitly with the argument 'Descriptor'."
-                raise ValueError(err_mess)
-        else:
-            desc = Descriptor.from_dict(desc)
-            if descriptor is None:
-                descriptor = desc
-            elif desc is not descriptor:
+                descriptor = desc_from_dict
+            elif desc_from_dict is not descriptor:
                 err_mess = 'Provided Descriptor does not agree with descriptor in dict.'
                 raise ValueError(err_mess)
-
+        elif descriptor is None:
+            err_mess = (
+                'Descriptor is missing in the dictionary. Please provide it '
+                "explicitly with the argument 'Descriptor'."
+            )
+            raise ValueError(err_mess)
         truncation_order = dct.get('truncation_order')
         if truncation_order is None:
             err_mess = 'Truncation order is missing in the dictionary'
@@ -174,8 +172,8 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         self,
         descriptor: Descriptor,
         *,
-        variable_map: Mapping[builtins.str, builtins.str] | None = None,
-        parameter_map: Mapping[builtins.str, builtins.str] | None = None,
+        var_name_map: Mapping[str, str] | None = None,
+        param_name_map: Mapping[str, str] | None = None,
         truncate: bool = False,
     ) -> Self:
         """Convert this TPSA to a different descriptor.
@@ -187,13 +185,13 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         when truncate=True.
         """
         old = self.descriptor
-        if descriptor is old and not variable_map and not parameter_map:
+        if descriptor is old and not var_name_map and not param_name_map:
             return self.copy()
 
         positions = [
-            *_match_labels(old.variables, descriptor.variables, variable_map),
+            *_match_labels(old.var_names, descriptor.var_names, var_name_map),
             *_match_labels(
-                old.parameters, descriptor.parameters, parameter_map, offset=descriptor.num_vars
+                old.param_names, descriptor.param_names, param_name_map, offset=descriptor.num_vars
             ),
         ]
 
@@ -203,13 +201,11 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         for monomial, coefficient in self.monomial_coeffs(tol=0).items():
             exponents = [0] * descriptor.monomial_length
             for power, target in zip(monomial, positions, strict=True):
-                if target is None:
-                    if power:
-                        err_mess = 'Cannot remove a variable or parameter on which the '
-                        err_mess += 'TPSA depends'
-                        raise ValueError(err_mess)
-                else:
+                if target is not None:
                     exponents[target] = power
+                elif power:
+                    err_mess = 'Cannot remove a variable or parameter on which the TPSA depends'
+                    raise ValueError(err_mess)
 
             # Check allocated order and all descriptor restrictions.
             if not descriptor.is_valid_monomial(exponents):
@@ -232,29 +228,9 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         """Descriptor that defines the TPSA space."""
 
     @property
-    def order(self) -> int:
-        """Backwards-compatible property for truncation_order (deprecated)."""
-        warnings.warn(
-            'The order property is deprecated, use truncation_order instead.',
-            FutureWarning,
-            stacklevel=2,
-        )
-        return self.truncation_order
-
-    @property
     @abstractmethod
     def truncation_order(self) -> int:
         """Maximum order stored by this series."""
-
-    @property
-    def max_nonzero_order(self) -> int:
-        """Backwards-compatible property for degree (deprecated)."""
-        warnings.warn(
-            'The max_nonzero_order property is deprecated, use degree instead.',
-            FutureWarning,
-            stacklevel=2,
-        )
-        return self.degree
 
     @property
     @abstractmethod
@@ -270,10 +246,6 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
     @abstractmethod
     def const_part(self, value: _InputCoefficient) -> None:
         """Return the constant coefficient."""
-
-    @abstractmethod
-    def set_const_part(self, value: _InputCoefficient) -> None:
-        """Set the constant coefficient."""
 
     @abstractmethod
     def homogeneous(self, degree: int) -> Self:
@@ -297,7 +269,21 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
 
     @abstractmethod
     def copy(self) -> Self:
-        """Return an independent copy of this TPSA."""
+        """Return an independent native allocation with the same coefficients."""
+
+    def __copy__(self) -> Self:
+        """Copy the native TPSA, never just the owning Python wrapper."""
+        return self.copy()
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        """Copy the native TPSA while retaining its shared descriptor."""
+        result = self.copy()
+        memo[id(self)] = result
+        return result
+
+    @abstractmethod
+    def _derivative_from_orders(self, orders: tuple[int, ...]) -> Self:
+        """Differentiate using an already validated exponent vector."""
 
     @staticmethod
     @abstractmethod
@@ -318,7 +304,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
     def __len__(self) -> int:
         return len(self.monomial_coeffs())
 
-    def __array_ufunc__(self, ufunc: Any, method: builtins.str, *inputs: Any, **kwargs: Any) -> Any:
+    def __array_ufunc__(self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any) -> Any:
         """Map supported NumPy ufunc calls to the matching TPSA operations."""
         if method != '__call__' or kwargs:
             return NotImplemented
@@ -402,70 +388,19 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
             message = 'Monomial is not valid for this descriptor'
             raise ValueError(message)
 
-    def _resolve_single_monomial(
-        self, monomial: int | builtins.str | tuple[int, ...] | Tpsa
-    ) -> tuple[int, ...]:
-        """Validate and resolve a single non-constant monomial specification to an exponent tuple.
+    def _integration_index(self, wrt: DerivativeDirection) -> int:
+        """Resolve one variable direction for formal integration."""
+        from ._derivatives import resolve_derivative_orders
 
-        Notes
-        -----
-        The input ``monomial`` (variable or parameter) can be specified in different ways.
-
-        * If it's a tuple, the monomial specification is validated and returned directly.
-        * If it's a ``str``, the monomial labelled ``monomial`` in the descriptor is returned.
-        * If it's an ``int``, the monomial whose combined coordinate index is ``monomial`` is
-          returned: for a TPSA with 3 variables and 2 parameters, values 1 to 3 correspond to
-          the variables and 4, 5 to the parameters.
-        * If it's a ``Tpsa``, it's checked that there is exactly one non-zero coefficient and
-          that it's equal to one. The monomial corresponding to that coefficient is returned.
-
-        Validation checks that the monomial does not correspond to the constant part.
-        """
-        from .tpsa import Tpsa
-
-        length = self.descriptor.monomial_length
-
-        if isinstance(monomial, Tpsa):
-            self._check_compatible(monomial)
-            monomial_arr = ffi.new('unsigned char[]', length)
-            if lib.madng_tpsa_tpsa_single_monomial(monomial.ptr, length, monomial_arr) < 0:
-                message = 'TPSA must contain exactly one non-constant monomial with coefficient 1'
-                raise ValueError(message)
-        elif isinstance(monomial, (int, str)):
-            coordinate_index = self.descriptor.var_or_param_index(monomial)
-            monomial_arr = [0] * length
-            monomial_arr[coordinate_index - 1] = 1
-        else:
-            monomial_arr = monomial
-
-        monomial_orders = tuple(monomial_arr)
-
-        if len(monomial_orders) != length:
-            raise ValueError(f'Monomial must have length {length}')
-
-        if sum(monomial_orders) <= 0:
-            message = 'Monomial must have a positive degree'
-            raise ValueError(message)
-
-        if not self.descriptor.is_valid_monomial(monomial_orders):
-            message = 'Monomial is not valid for this descriptor'
-            raise ValueError(message)
-
-        return monomial_orders
-
-    def _integration_index(self, monomial: int | builtins.str | Tpsa) -> int:
-        """Resolve an identity variable for formal integration."""
-        monomial_orders = self._resolve_single_monomial(monomial)
-        if sum(monomial_orders) != 1:
-            message = 'Integration requires an identity variable'
-            raise ValueError(message)
-
-        variable_index = monomial_orders.index(1) + 1
-        if variable_index > self.descriptor.num_vars:
-            message = 'MAD-NG does not support integration with respect to parameters'
-            raise NotImplementedError(message)
-
-        return variable_index
+        orders = resolve_derivative_orders(self.descriptor, wrt)
+        if sum(orders) != 1:
+            err_mess = 'Integration requires a single variable direction'
+            raise ValueError(err_mess)
+        index = orders.index(1) + 1
+        if index > self.descriptor.num_vars:
+            err_mess = 'MAD-NG does not support integration with respect to parameters'
+            raise NotImplementedError(err_mess)
+        return index
 
     def _compatible(self, other: _TpsaBase) -> bool:
         return self.descriptor is other.descriptor and bool(
@@ -493,20 +428,53 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         result[()] = self
         return result
 
-    def str(self, *, max_terms: int | None = None) -> builtins.str:
-        """Return a string representation of the TPSA, specifying how many term to show."""
-        if max_terms is not None and max_terms < 0:
-            message = 'max_terms must be non-negative or None'
-            raise ValueError(message)
-        labels = self.descriptor.variables + self.descriptor.parameters
-        tt = format_polynomial(tpsa=self, labels=labels, style='unicode', max_terms=max_terms)
-        name = self.__class__.__name__
-        return f'{name}({tt})'
+    @overload
+    def format(
+        self,
+        style: FormatStringStyle = 'unicode',
+        *,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> str: ...
 
-    def show(self, *, max_terms: int | None = None) -> None:
-        """Print a representation of the TPSA, specifying how many term to show."""
-        print(self.str(max_terms=max_terms))  # noqa: T201
+    @overload
+    def format(
+        self,
+        style: Literal['table'],
+        *,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> PrintableTable: ...
 
-    def __repr__(self) -> builtins.str:
+    @overload
+    def format(
+        self,
+        style: Literal['math'],
+        *,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> LatexExpression: ...
+
+    @overload
+    def format(
+        self,
+        style: FormatStyle,
+        *,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> str | PrintableTable: ...
+
+    def format(
+        self,
+        style: FormatStyle = 'unicode',
+        *,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> str | PrintableTable:
+        """Format the TPSA as text, a Rich table, or LaTeX mathematics."""
+        return format_polynomial(tpsa=self, style=style, max_terms=max_terms, tol=tol)
+
+    def __repr__(self) -> str:
         """Return a compact, human-readable polynomial representation."""
-        return self.str(max_terms=3)
+        name = type(self).__name__
+        return f'{name}({self.format(max_terms=3, tol=1e-16)})'

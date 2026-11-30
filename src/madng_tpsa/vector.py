@@ -13,11 +13,17 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, SupportsComplex, SupportsFloat, cast, overload
 
 if TYPE_CHECKING:
-    import builtins  # To be able to define method 'str' on the class
     from collections.abc import Mapping, Sequence
-    from typing import Any, Literal, Self
+    from typing import Any, Self
 
-    from ._typing import MapSeriesT, Scalar, TpsaSeries
+    from ._typing import (
+        ArraySequence,
+        DerivativeGroup,
+        MapSeriesT,
+        Scalar,
+        SubstitutionGroup,
+        TpsaSeries,
+    )
     from .map import TpsaMap
     from .tpsa import Tpsa
 
@@ -28,7 +34,6 @@ import numpy as np
 from ._typing import TpsaSeriesT
 from .complex_tpsa import ComplexTpsa
 from .descriptor import Descriptor
-from .formatting import format_coord, format_polynomial
 from .madng_definitions import FGRAD, FLD2VEC, LIEBRA, MNRM, TRANSLATE, VEC2FLD
 from .tensor import TpsaTensor
 from .tpsa import Tpsa
@@ -49,9 +54,16 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
     and vector fields, without assigning either interpretation to
     the components.
 
+    Ownership follows ``TpsaTensor``: supplied scalar TPSAs are retained by
+    reference (unless real-to-complex promotion is needed). Named attributes,
+    integer indexing, ``components`` and ``named_components`` expose mutable
+    scalar objects. Vector-level ``const_part`` and ``set_coefficient()``
+    replace modified copies, whereas direct scalar mutation affects aliases.
+    Use ``copy()`` to obtain independent coefficient storage.
+
     Examples
     --------
-    >>> d = Descriptor(variables=('x', 'px'), order=4)
+    >>> d = Descriptor(var_names=('x', 'px'), order=4)
     >>> x, px = d.vars()
     >>> V = TpsaVector(d)               # (0, 0)
     >>> V = TpsaVector([x, 0.2])        # (x, 0.2)
@@ -63,8 +75,8 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
     TpsaVectorField : Vector fields on phase space.
     """
 
-    __slots__ = ('_coord_names',)
-    _coord_names: tuple[builtins.str, ...]
+    __slots__ = ('_component_names',)
+    _component_names: tuple[str, ...]
 
     # ===================================
     # === Construction and Access API ===
@@ -73,7 +85,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
     @staticmethod
     def _scalar_component(
         descriptor: Descriptor,
-        index: int | builtins.str,  # noqa: ARG004
+        index: int | str,  # noqa: ARG004
         value: Scalar,
     ) -> Tpsa | ComplexTpsa:
         return descriptor.constant(value)
@@ -82,21 +94,23 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         """Initialise subclass-specific state after the TPSAs are constructed."""
 
     @overload
-    def __init__(self, descriptor: Descriptor, /, **coordinates: Scalar | TpsaSeriesT) -> None: ...
-    @overload
     def __init__(
-        self, components: Sequence[Scalar | TpsaSeriesT], descriptor: Descriptor | None = None
+        self, descriptor: Descriptor, /, **named_components: Scalar | TpsaSeriesT
     ) -> None: ...
     @overload
     def __init__(
-        self, *, descriptor: Descriptor | None = None, **coordinates: Scalar | TpsaSeriesT
+        self, components: ArraySequence[Scalar | TpsaSeriesT], descriptor: Descriptor | None = None
+    ) -> None: ...
+    @overload
+    def __init__(
+        self, *, descriptor: Descriptor | None = None, **named_components: Scalar | TpsaSeriesT
     ) -> None: ...
 
     def __init__(
         self,
-        components: Descriptor | Sequence[Scalar | TpsaSeriesT] | None = None,
+        components: Descriptor | ArraySequence[Scalar | TpsaSeriesT] | None = None,
         descriptor: Descriptor | None = None,
-        **coordinates: Scalar | TpsaSeriesT,
+        **named_components: Scalar | TpsaSeriesT,
     ) -> None:
         """Construct a TPSA vector from its components.
 
@@ -123,7 +137,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
             order. If omitted, it is inferred from the supplied TPSA
             components.
 
-        **coordinates : TPSA or scalar
+        **named_components : TPSA or scalar
             Named vector components, using descriptor variable labels as
             keywords. Each value can be a TPSA or a numerical scalar.
 
@@ -139,8 +153,8 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
 
         >>> from madng_tpsa import Descriptor, TpsaVector
         >>> d = Descriptor(
-        ...     variables=('x', 'px', 'y', 'py'),
-        ...     parameters=('k',),
+        ...     var_names=('x', 'px', 'y', 'py'),
+        ...     param_names=('k',),
         ...     order=4,
         ... )
         >>> x, px, y, py = d.vars()
@@ -167,19 +181,19 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
             descriptor = components
             components = None
         if components is not None:
-            if coordinates:
-                err_mess = 'Cannot mix positional components with named coordinates'
+            if named_components:
+                err_mess = 'Cannot mix positional components with named components'
                 raise TypeError(err_mess)
-            if not isinstance(components, Sequence):
+            if not isinstance(components, Sequence | np.ndarray):
                 err_mess = 'Components must be a sequence or a Descriptor'
                 raise TypeError(err_mess)
-            if any(isinstance(tt, Sequence) for tt in components):
+            if any(isinstance(tt, Sequence | np.ndarray) for tt in components):
                 err_mess = 'Nested components require TpsaTensor'
                 raise ValueError(err_mess)
             components = list(components)
 
         # Determine the descriptor
-        values = components if components is not None else coordinates.values()
+        values = components if components is not None else named_components.values()
         for value in values:
             if not isinstance(value, (Tpsa, ComplexTpsa)):
                 continue
@@ -189,24 +203,24 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
             err_mess = 'Cannot infer the descriptor. Provide it explicitly.'
             raise ValueError(err_mess)
 
-        # Convert positional components to named coordinates
-        names = tuple(descriptor.variables)
+        # Convert positional components
+        names = tuple(descriptor.var_names)
         if components is not None:
             if len(components) != len(names):
                 err_mess = f'Expected {len(names)} components, got {len(components)}'
                 raise ValueError(err_mess)
-            coordinates.update(dict(zip(names, components, strict=True)))
+            named_components.update(dict(zip(names, components, strict=True)))
 
         # Validate coordinate names
-        unknown = coordinates.keys() - names
+        unknown = named_components.keys() - names
         if unknown:
-            err_mess = f'Unknown coordinates: {sorted(unknown)}'
+            err_mess = f'Unknown components: {sorted(unknown)}'
             raise ValueError(err_mess)
 
         # Construct components
         coords = []
         for nn in names:
-            value = coordinates.get(nn, 0.0)
+            value = named_components.get(nn, 0.0)
             if isinstance(value, (Tpsa, ComplexTpsa)):
                 coords.append(value)
             elif isinstance(value, (SupportsFloat, SupportsComplex)):
@@ -216,18 +230,18 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
                 raise TypeError(err_mess)
 
         super().__init__(
-            values=cast('Sequence[TpsaSeriesT]', coords),
+            components=cast('Sequence[TpsaSeriesT]', coords),
             shape=(descriptor.num_vars,),
         )
-        self._coord_names = names
+        self._component_names = names
         self._post_init()
 
-    def _new_like(self, values: Sequence[TpsaSeriesT]) -> Self:
-        return type(self)(values)
+    def _new_like(self, components: Sequence[TpsaSeriesT]) -> Self:
+        return type(self)(components)
 
     @classmethod
     def _parse_dict(
-        cls, dct: dict[builtins.str, Any]
+        cls, dct: dict[str, Any]
     ) -> tuple[Descriptor, tuple[int], Sequence[TpsaSeries]]:
         """Parse and validate a dict representing the map."""
         descriptor, shape, tpsa_flat = super()._parse_dict(dct)
@@ -237,8 +251,8 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         return descriptor, shape, tpsa_flat
 
     @classmethod
-    def from_dict(cls, dct: dict[builtins.str, Any]) -> Self:
-        """Instantiate a TpsaVector from a dictionary representation."""
+    def from_dict(cls, dct: dict[str, Any]) -> Self:
+        """Restore independent coefficients without modifying the input dictionary."""
         _, _, tpsa_flat = cls._parse_dict(dct)
         return cls(tpsa_flat)
 
@@ -246,29 +260,31 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         self,
         descriptor: Descriptor,
         *,
-        variable_map: Mapping[builtins.str, builtins.str] | None = None,
-        parameter_map: Mapping[builtins.str, builtins.str] | None = None,
+        var_name_map: Mapping[str, str] | None = None,
+        param_name_map: Mapping[str, str] | None = None,
         truncate: bool = False,
     ) -> Self:
         """Convert a full vector, including its output-coordinate ordering."""
-        rename = variable_map or {}
+        rename = var_name_map or {}
         output_names = tuple(rename.get(name, name) for name in self.component_names)
         if len(set(output_names)) != len(output_names) or set(output_names) != set(
-            descriptor.variables
+            descriptor.var_names
         ):
-            err_mess = 'Target variables must match the map outputs. '
-            err_mess += 'Use extend_descriptor() to add new coordinates.'
+            err_mess = (
+                'Target variables must match the map outputs. '
+                'Use extend_descriptor() to add new variables.'
+            )
             raise ValueError(err_mess)
         converted = {
             rename.get(name, name): component.change_descriptor(
                 descriptor,
-                variable_map=variable_map,
-                parameter_map=parameter_map,
+                var_name_map=var_name_map,
+                param_name_map=param_name_map,
                 truncate=truncate,
             )
             for name, component in self.named_components.items()
         }
-        return self._new_like([converted[name] for name in descriptor.variables])
+        return self._new_like([converted[name] for name in descriptor.var_names])
 
     def extend_descriptor(self, descriptor: Descriptor, *, merge: bool = False) -> Self:
         """Extend a vector, inserting identity components (TpsaMap) or constants (TpsaVectorField).
@@ -281,87 +297,81 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         """
         if merge:
             descriptor = descriptor.union(self.descriptor)
-        if not set(self.descriptor.variables) <= set(descriptor.variables):
+        if not set(self.descriptor.var_names) <= set(descriptor.var_names):
             err_mess = 'Target descriptor must contain all original variables'
             raise ValueError(err_mess)
-        if not set(self.descriptor.parameters) <= set(descriptor.parameters):
+        if not set(self.descriptor.param_names) <= set(descriptor.param_names):
             err_mess = 'Target descriptor must contain all original parameters'
             raise ValueError(err_mess)
         converted = {
             name: component.change_descriptor(descriptor)
             for name, component in self.named_components.items()
         }
-        values = [
+        components = [
             converted[name]
             if name in converted
             else self._scalar_component(descriptor, name, 0j if self.is_complex else 0.0)
-            for name in descriptor.variables
+            for name in descriptor.var_names
         ]
-        return self._new_like(cast('Sequence[TpsaSeriesT]', values))
+        return self._new_like(cast('Sequence[TpsaSeriesT]', components))
 
-    def __getattr__(self, name: builtins.str) -> TpsaSeriesT:
-        """Access the coordinate TPSAs by coordinate name."""
+    def __getattr__(self, name: str) -> TpsaSeriesT:
+        """Return the actual mutable coordinate TPSA, not a copy.
+
+        Mutating it directly affects every alias of that scalar. A reference
+        retained before vector-level replacement still refers to the old TPSA.
+        """
         try:
-            names = object.__getattribute__(self, '_coord_names')
+            names = object.__getattribute__(self, '_component_names')
             i = names.index(name)
             return object.__getattribute__(self, '_flat')[self._offset + i]
         except (AttributeError, ValueError):
             raise AttributeError(name) from None
 
-    def str(self, *, max_tpsa: int | None = None, max_terms: int | None = 3) -> builtins.str:
-        """Return a string representation of the vector, specifying how many terms to show."""
-        if max_tpsa is not None and max_tpsa < 0:
-            message = 'max_tpsa must be non-negative or None'
-            raise ValueError(message)
-        if max_terms is not None and max_terms < 0:
-            message = 'max_terms must be non-negative or None'
-            raise ValueError(message)
-        labels = self.descriptor.variables + self.descriptor.parameters
-        entries = tuple(self.named_components.items())
-        selected = entries[:max_tpsa]
+    def _format_component_names(self) -> tuple[str, ...]:
+        """Return the names of the vector's output coordinates."""
+        return self.component_names
 
-        components: list[builtins.str] = []
-        for coord, tpsa in selected:
-            tt = format_polynomial(tpsa=tpsa, labels=labels, style='unicode', max_terms=max_terms)
-            components.append(f'{format_coord(coord)} = {tt}')
-
-        suffix = ', ...' if len(selected) < len(entries) else ''
+    def __repr__(self) -> str:
+        """Return a compact, human-readable vector representation."""
         name = type(self).__name__
-
-        return f'{name}({", ".join(components)}{suffix})'
-
-    def show(self, *, max_tpsa: int | None = None, max_terms: int | None = None) -> None:
-        """Print a representation of the vector, specifying how many terms to show."""
-        print(self.str(max_tpsa=max_tpsa, max_terms=max_terms))  # noqa: T201
-
-    def __repr__(self) -> builtins.str:
-        """Return a compact, human-readable polynomial representation."""
-        return self.str(max_tpsa=None, max_terms=3)
+        components = self.format(max_tpsa=None, max_terms=3, style='unicode', tol=1e-16)
+        components = components.replace('\n', ', ')
+        return f'{name}({components})'
 
     # ==================
     # === Attributes ===
     # ==================
 
     @property
-    def component_names(self) -> tuple[builtins.str, ...]:
+    def component_names(self) -> tuple[str, ...]:
         """Descriptor-ordered names of the full map outputs."""
-        return self._coord_names
+        return self._component_names
 
     @property
     def components(self) -> tuple[TpsaSeriesT, ...]:
-        """Complete coordinate-output TPSAs, in descriptor order."""
+        """Return a tuple of mutable scalar references in descriptor order.
+
+        The tuple itself is immutable, but its TPSAs are not. This is a
+        snapshot of the current references, not a live slot view.
+        """
         return self.flat
 
     @property
-    def named_components(self) -> Mapping[builtins.str, TpsaSeriesT]:
-        """Read-only mapping of output names to mutable TPSA components."""
+    def named_components(self) -> Mapping[str, TpsaSeriesT]:
+        """Return a read-only snapshot mapping names to mutable TPSA references.
+
+        The mapping cannot be reassigned, but its values can be mutated.
+        After a vector-level replacement, reacquire the mapping for the new
+        references. Use ``copy()`` for independent scalar values.
+        """
         return MappingProxyType(dict(zip(self.component_names, self.components, strict=True)))
 
     # =======================
     # === TPSA Operations ===
     # =======================
 
-    def _coordinate_index(self, coord: builtins.str | int) -> int:
+    def _component_index(self, coord: str | int) -> int:
         """Resolve a coordinate name or zero-based integer index."""
         if isinstance(coord, str):
             if coord in self.component_names:
@@ -395,115 +405,118 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
 
     def coefficient(
         self,
-        coord: builtins.str | int,
+        component: str | int,
         monomials: Sequence[int] | Sequence[Sequence[int]] | np.ndarray,
     ) -> float | complex | np.ndarray:
-        """Return coefficient(s) from one output series by coordinate name or index."""
-        idx = self._coordinate_index(coord)
+        """Return coefficient(s) from one output series by component name or index."""
+        idx = self._component_index(component)
         arr = self._monomial_rows(monomials)
         return self.components[idx].coefficient(arr)
 
     def set_coefficient(
         self,
-        coord: builtins.str | int,
+        component: str | int,
         monomial: Sequence[int] | np.ndarray,
         value: Scalar,
     ) -> None:
-        """Set a coefficient of an output series, preserving its real/complex type."""
-        idx = self._coordinate_index(coord)
+        """Set a coefficient by replacing a modified copy of the output TPSA.
+
+        Preserve the real/complex type. Shared-storage views observe the
+        replacement, but other containers and previously obtained scalar
+        references retain the original coefficients. This differs from
+        calling ``set()`` directly on a coordinate TPSA.
+        """
+        idx = self._component_index(component)
         arr = self._monomial_rows(monomial)
         if arr.ndim != 1:
             err_mess = 'Exactly one monomial must be supplied'
             raise ValueError(err_mess)
         mono = tuple(int(v) for v in arr)
-        component = self.components[idx]
-        if isinstance(component, Tpsa):
+        comp = self.components[idx].copy()  # copy-on-write
+        if isinstance(comp, Tpsa):
             converted = complex(value)
             if converted.imag != 0:
                 err_mess = 'Cannot assign a complex coefficient to a real TPSA map'
                 raise TypeError(err_mess)
-            component.set(mono, converted.real)
-        elif isinstance(component, ComplexTpsa):
-            component.set(mono, value)
+            comp.set(mono, converted.real)
+        elif isinstance(comp, ComplexTpsa):
+            comp.set(mono, value)
         else:
-            err_mess = f'Unsupported TPSA component type: {type(component).__name__}'
+            err_mess = f'Unsupported TPSA component type: {type(comp).__name__}'
             raise TypeError(err_mess)
+        self[idx] = comp
 
-    def jacobian(
-        self, *, wrt: Literal['variables', 'parameters', 'all'] = 'variables'
-    ) -> TpsaTensor[TpsaSeriesT]:
+    def jacobian(self, *, wrt: DerivativeGroup = 'vars') -> TpsaTensor[TpsaSeriesT]:
         """Return the rank-two TPSA-valued Jacobian over selected inputs.
 
         The argument 'wrt' (with respect to) can be used to specify which
-        derivatives to include: variables', 'parameters', or 'all'.
+        derivatives to include: 'vars', 'params', or 'all'.
         """
         return self.derivative_tensor(1, wrt=wrt)
 
     def evaluate_jacobian(
         self,
-        coordinates: Sequence[Scalar] | np.ndarray | None = None,
+        var_values: Sequence[Scalar] | np.ndarray | None = None,
         *,
-        parameters: Sequence[Scalar] | np.ndarray | None = None,
-        wrt: Literal['variables', 'parameters', 'all'] = 'variables',
+        param_values: Sequence[Scalar] | np.ndarray | None = None,
+        wrt: DerivativeGroup = 'vars',
     ) -> np.ndarray:
         """Evaluate the map Jacobian at a numerical phase-space/parameter point.
 
-        By default evaluate at the origin (all coordinates and parameters zero).
+        By default evaluate at the origin (all variables and parameters zero).
         The result has shape ``(num_outputs, num_inputs)``. The argument 'wrt'
         (with respect to) can be used to specify which derivatives to include in
-        num_inputs: variables', 'parameters', or 'all'.
+        num_inputs: 'vars', 'params', or 'all'.
         """
-        if wrt == 'parameters' and self.num_params == 0:
+        if wrt == 'params' and self.num_params == 0:
             dtype = complex if self.is_complex else float
             return np.empty((len(self), 0), dtype=dtype)
-        if coordinates is None and parameters is None:
-            if wrt not in ('variables', 'parameters', 'all'):
+        if var_values is None and param_values is None:
+            if wrt not in ('vars', 'params', 'all'):
                 err_mess = 'Unknown differentiation direction'
                 raise ValueError(err_mess)
-            if wrt == 'variables':
+            if wrt == 'vars':
                 return np.asarray([tpsa.grad() for tpsa in self.components])
-            if wrt == 'parameters':
+            if wrt == 'params':
                 return np.asarray([tpsa.param_grad() for tpsa in self.components])
             return np.asarray(
                 [np.concatenate((tpsa.grad(), tpsa.param_grad())) for tpsa in self.components]
             )
-        if coordinates is None:
-            coordinates = [0.0] * self.num_vars
-        if parameters is None:
-            parameters = [0.0] * self.num_params
-        return self.jacobian(wrt=wrt).evaluate(coordinates=coordinates, parameters=parameters)
+        if var_values is None:
+            var_values = [0.0] * self.num_vars
+        if param_values is None:
+            param_values = [0.0] * self.num_params
+        return self.jacobian(wrt=wrt).evaluate(var_values=var_values, param_values=param_values)
 
-    def hessian(
-        self, *, wrt: Literal['variables', 'parameters', 'all'] = 'variables'
-    ) -> TpsaTensor[TpsaSeriesT]:
+    def hessian(self, *, wrt: DerivativeGroup = 'vars') -> TpsaTensor[TpsaSeriesT]:
         """Return the rank-three TPSA-valued Hessian over selected inputs.
 
         Entry ``[i, j, k]`` is the second derivative of output ``i`` with
         respect to inputs ``j`` and ``k`` (variables followed by parameters).
         The argument 'wrt' (with respect to) can be used to specify which
-        derivatives to include: variables', 'parameters', or 'all'.
+        derivatives to include: 'vars', 'params', or 'all'.
         """
         return self.derivative_tensor(2, wrt=wrt)
 
     def evaluate_hessian(
         self,
-        coordinates: Sequence[Scalar] | np.ndarray | None = None,
+        var_values: Sequence[Scalar] | np.ndarray | None = None,
         *,
-        parameters: Sequence[Scalar] | np.ndarray | None = None,
-        wrt: Literal['variables', 'parameters', 'all'] = 'variables',
+        param_values: Sequence[Scalar] | np.ndarray | None = None,
+        wrt: DerivativeGroup = 'vars',
     ) -> np.ndarray:
         """Evaluate the map Hessian at a numerical phase-space/parameter point.
 
-        By default evaluate at the origin (all coordinates and parameters zero).
+        By default evaluate at the origin (all variables and parameters zero).
         The result has shape ``(num_outputs, num_inputs, num_inputs)``. The
         argument 'wrt' (with respect to) can be used to specify which
-        derivatives to include in num_inputs: variables', 'parameters', or 'all'.
+        derivatives to include in num_inputs: 'vars', 'params', or 'all'.
         """
-        if coordinates is None:
-            coordinates = [0.0] * self.num_vars
-        if parameters is None:
-            parameters = [0.0] * self.num_params
-        return self.hessian(wrt=wrt).evaluate(coordinates=coordinates, parameters=parameters)
+        if var_values is None:
+            var_values = [0.0] * self.num_vars
+        if param_values is None:
+            param_values = [0.0] * self.num_params
+        return self.hessian(wrt=wrt).evaluate(var_values=var_values, param_values=param_values)
 
     def translate(
         self, offsets: Sequence[Scalar] | np.ndarray
@@ -573,6 +586,19 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         """Promote the components, preserving the TpsaVector container. Only for typing."""
         return cast('TpsaVector[ComplexTpsa]', super().to_complex())
 
+    def substitute(
+        self,
+        var_subs: SubstitutionGroup | None = None,
+        param_subs: SubstitutionGroup | None = None,
+        /,
+        **substitutions: Scalar | TpsaSeries,
+    ) -> TpsaVector[Tpsa] | TpsaVector[ComplexTpsa]:
+        """Substitute variables and parameters, preserving the vector type."""
+        return cast(
+            'TpsaVector[Tpsa] | TpsaVector[ComplexTpsa]',
+            super().substitute(var_subs, param_subs, **substitutions),
+        )
+
     @overload
     def __getitem__(self, key: int) -> TpsaSeriesT: ...
 
@@ -580,7 +606,10 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
     def __getitem__(self, key: object) -> TpsaSeriesT | TpsaTensor[TpsaSeriesT]: ...
 
     def __getitem__(self, key: object) -> TpsaSeriesT | TpsaTensor[TpsaSeriesT]:
-        """Overload __getitem__. Only for typing."""
+        """Return a mutable scalar, shared-storage view, or advanced selection.
+
+        See ``TpsaTensor.__getitem__`` for the ownership and copying rules.
+        """
         return super().__getitem__(key)
 
 
@@ -594,14 +623,17 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
     Unlike `TpsaMap`, scalar values represent constant vector
     components, and unspecified components are zero.
 
-    The constructor syntax is inherited from `TpsaVector`.
+    The constructor syntax and ownership rules are inherited from `TpsaVector`.
+    Explicit TPSA inputs are shared by reference; vector-level coefficient
+    setters replace modified copies. Direct mutations of scalar components
+    can affect external aliases. Use ``copy()`` for independent coefficients.
 
     Examples
     --------
     Construct the zero vector field:
 
     >>> from madng_tpsa import Descriptor, TpsaVectorField
-    >>> d = Descriptor(variables=('x', 'px'), order=4)
+    >>> d = Descriptor(var_names=('x', 'px'), order=4)
     >>> F = TpsaVectorField(d)                # (0, 0)
 
     Construct a field from TPSA components:
@@ -752,3 +784,16 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
     def to_complex(self) -> TpsaVectorField[ComplexTpsa]:
         """Promote the components, preserving the TpsaVectorField container. Only for typing."""
         return cast('TpsaVectorField[ComplexTpsa]', super().to_complex())
+
+    def substitute(
+        self,
+        var_subs: SubstitutionGroup | None = None,
+        param_subs: SubstitutionGroup | None = None,
+        /,
+        **substitutions: Scalar | TpsaSeries,
+    ) -> TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]:
+        """Substitute variables and parameters, preserving the vector field type."""
+        return cast(
+            'TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]',
+            super().substitute(var_subs, param_subs, **substitutions),
+        )

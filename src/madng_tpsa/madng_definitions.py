@@ -116,7 +116,9 @@ inputs. Omitting it selects the flavour from the inputs.
     options do not override descriptor compatibility checks.
 ``aligner``
     Optional custom binary alignment function, mainly useful for tests.
-    Normally the package's ``_align_descriptors`` is used.
+    Normally the package's ``_align_descriptors`` is used. The aligner
+    receives the keyword arguments ``extend_left``, ``extend_right``,
+    and ``allow_var_reordering``.
 
 Output allocation
 -----------------
@@ -212,6 +214,15 @@ COMPOSE = MadngFunction(
     extend_left=False,
     extend_right=True,
     reorder_variables=True,
+    return_like='ma',
+)
+# Unlike COMPOSE, the right tensor already includes all parameter substitutions
+# in descriptor order. Keep descriptor alignment and complex promotion enabled.
+COMPOSE_FULL = MadngFunction(
+    'void mad_tpsa_compose(ssz_t na, const tpsa_t *ma[], ssz_t nb, const tpsa_t *mb[], tpsa_t *mc[]);',
+    array_sizes={'mc': 'na'},
+    native_sizes={'na': NativeSize(sign=-1)},
+    extend_vectors=False,
     return_like='ma',
 )
 EVAL = MadngFunction(

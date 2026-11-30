@@ -10,12 +10,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, SupportsComplex, SupportsFloat
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
     from typing import Any, Literal
+
+    from ._typing import DerivativeDirection, DerivativeSpec
 
 import operator
 from numbers import Integral
-from warnings import warn
 
 import numpy as np
 
@@ -28,7 +29,15 @@ from .tpsa import Tpsa
 
 
 class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
-    """A complex truncated power series on a :class:`Descriptor`."""
+    """A complex truncated power series on a :class:`Descriptor`.
+
+    Scalar TPSAs are mutable and own their native coefficient allocation.
+    Assignment to another Python name or insertion into a tensor does not
+    copy that allocation. ``const_part``, ``set()``, ``update()`` and
+    ``clear()`` modify the scalar itself and are visible through all aliases.
+    Use ``copy()``, ``copy.copy()`` or ``copy.deepcopy()`` for an independent
+    scalar with the same descriptor.
+    """
 
     __slots__ = ('_descriptor', '_ptr', '__weakref__')
 
@@ -40,20 +49,10 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         self,
         descriptor: Descriptor,
         truncation_order: int | None = None,
-        *,
-        order: int | None = None,  # Deprecated: use truncation_order instead of order
     ) -> None:
         """Create a zero complex series on ``descriptor``."""
-        if truncation_order is None and order is not None:
-            warn(
-                'The order property is deprecated, use truncation_order instead.',
-                FutureWarning,
-                stacklevel=2,
-            )
-            truncation_order = order
         if truncation_order is None:
             truncation_order = lib.mad_tpsa_dflt
-
         self._descriptor = descriptor
         self._ptr = lib.mad_ctpsa_newd(descriptor.ptr, truncation_order)
         descriptor._complex_tpsas[int(ffi.cast('uintptr_t', self._ptr))] = self
@@ -98,8 +97,10 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
             return existing
 
         if not owns:
-            err_mess = 'No live TPSA wrapper exists for this pointer. '
-            err_mess += 'Use owns=True to adopt a newly allocated TPSA.'
+            err_mess = (
+                'No live TPSA wrapper exists for this pointer. '
+                'Use owns=True to adopt a newly allocated TPSA.'
+            )
             raise ValueError(err_mess)
 
         # From here onwards, the native allocation has no Python owner.
@@ -139,7 +140,11 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
 
     @property
     def ptr(self) -> Any:
-        """Low-level CTPSA pointer for consumers marshalling across an ABI."""
+        """Borrow the native TPSA pointer; keep this scalar alive while using it.
+
+        Do not free it or adopt it into another owning wrapper. Native writes
+        mutate this scalar and all aliases, including tensor components.
+        """
         return self._ptr
 
     @property
@@ -166,7 +171,7 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
 
     @const_part.setter
     def const_part(self, value: SupportsFloat | SupportsComplex) -> None:
-        """Set the constant coefficient."""
+        """Mutate this scalar's constant coefficient, including all its aliases."""
         self._seti(0, complex(value))
 
     def _geti(self, index: int) -> complex:
@@ -182,15 +187,6 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         value = ffi.new('double _Complex*')
         lib.mad_ctpsa_getm_r(self._ptr, len(monomial_orders), monomial_arr, value)
         return complex(value[0])
-
-    def set_const_part(self, value: SupportsFloat | SupportsComplex) -> None:
-        """Set the constant coefficient (deprecated)."""
-        warn(
-            "The method 'set_const_part' is deprecated; use the setter for 'const_part' instead.",
-            FutureWarning,
-            stacklevel=2,
-        )
-        self._seti(0, complex(value))
 
     def _seti(self, index: int, value: complex) -> None:
         lib.mad_ctpsa_seti_r(self._ptr, index, 0.0, 0.0, value.real, value.imag)
@@ -260,25 +256,22 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         """Set all coefficients to zero in place."""
         lib.mad_ctpsa_clear(self._ptr)
 
+    def _first_order(self, start: int, count: int) -> list[complex]:
+        # First-order coefficient k sits at index 1 + k (variables, then parameters).
+        values = np.zeros(count, dtype=complex)
+        lib.mad_ctpsa_getv(
+            self._ptr, 1 + start, count, ffi.from_buffer('double _Complex[]', values)
+        )
+        return values.tolist()
+
     def grad(self) -> list[complex]:
         """First-order coefficients for the descriptor variables."""
-        monomial_len = self.descriptor.monomial_length
-        grad = []
-        for var_idx in range(self.descriptor.num_vars):
-            monomial = [0] * monomial_len
-            monomial[var_idx] = 1
-            grad.append(self.get(monomial))
-        return grad
+        return self._first_order(0, self.descriptor.num_vars)
 
     def param_grad(self) -> list[complex]:
         """First-order coefficients for the descriptor parameters."""
-        length = self.descriptor.monomial_length
-        return [
-            self.get(
-                [int(index == self.descriptor.num_vars + parameter) for index in range(length)]
-            )
-            for parameter in range(self.descriptor.num_params)
-        ]
+        descriptor = self.descriptor
+        return self._first_order(descriptor.num_vars, descriptor.num_params)
 
     def copy(self) -> ComplexTpsa:
         """Return an independent copy of this series."""
@@ -298,36 +291,40 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         lib.mad_ctpsa_imag(self._ptr, result._ptr)
         return result
 
-    def integrate(self, variable: int | str | Tpsa) -> ComplexTpsa:
-        """Return the formal integral with respect to ``variable``.
+    def integrate(self, wrt: DerivativeDirection) -> ComplexTpsa:
+        """Return the formal integral with respect to ``wrt``.
 
         Parameters
         ----------
-        variable
+        wrt
             May be a label, a 1-based variable/parameter index, or a TPSA identity
             variable with exactly one first-order monomial of coefficient 1. See
             :meth:`_resolve_single_monomial` for accepted inputs.
         """
         result = self.descriptor.complex_zero(order=self.truncation_order)
-        lib.mad_ctpsa_integ(self._ptr, result._ptr, self._integration_index(variable))
+        lib.mad_ctpsa_integ(self._ptr, result._ptr, self._integration_index(wrt))
         return result
 
-    def derivative(self, variable: int | str | tuple[int, ...] | Tpsa) -> ComplexTpsa:
-        """Return a partial derivative with respect to ``variable``.
+    def derivative(self, *wrt: DerivativeSpec, orders: Sequence[int] | None = None) -> ComplexTpsa:
+        """Differentiate along one or more directions, optionally with multiplicities.
 
-        Parameters
-        ----------
-        variable
-            May be a label, a 1-based variable/parameter index, a monomial tuple,
-            or a TPSA with exactly one non-constant coefficient equal to one. See
-            :meth:`_resolve_single_monomial` for accepted inputs.
+        Examples: ``f.derivative(('k', 2), 'q')`` or
+        ``f.derivative(orders=(1, 0, 2))``. Direction indices are 1-based.
         """
-        monomial = self._resolve_single_monomial(variable)
-        if any(monomial[self.descriptor.num_vars :]):
-            # MAD-NG's multi-index derivative omits parameter multiplicities.
-            # Repeated first derivatives retain the correct factorial factors.
+        from ._derivatives import resolve_derivative_orders
+
+        return self._derivative_from_orders(
+            resolve_derivative_orders(self.descriptor, *wrt, orders=orders)
+        )
+
+    def _derivative_from_orders(self, orders: tuple[int, ...]) -> ComplexTpsa:
+        """Differentiate using an already validated exponent vector."""
+        if sum(orders) > self.truncation_order or not self.descriptor.is_valid_monomial(orders):
+            return self.descriptor.complex_zero(order=self.truncation_order)
+        if any(orders[self.descriptor.num_vars :]):
+            # Native multi-index derivatives omit parameter multiplicities.
             current: ComplexTpsa = self
-            for index, multiplicity in enumerate(monomial, start=1):
+            for index, multiplicity in enumerate(orders, start=1):
                 for _ in range(multiplicity):
                     result = self.descriptor.complex_zero(order=self.truncation_order)
                     lib.mad_ctpsa_deriv(current._ptr, result._ptr, index)
@@ -335,8 +332,8 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
             return current
 
         result = self.descriptor.complex_zero(order=self.truncation_order)
-        monomial_arr = ffi.new('unsigned char[]', monomial)
-        lib.mad_ctpsa_derivm(self._ptr, result._ptr, len(monomial), monomial_arr)
+        monomial_arr = ffi.new('unsigned char[]', orders)
+        lib.mad_ctpsa_derivm(self._ptr, result._ptr, len(orders), monomial_arr)
         return result
 
     def poisson_bracket(

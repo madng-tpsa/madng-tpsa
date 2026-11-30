@@ -42,7 +42,7 @@ def test_map_wrapper_registry_and_signatures():
 
 @pytest.mark.parametrize('complex_needed', [False, True])
 def test_partial_inverse_with_parameters(complex_needed):
-    d = Descriptor(variables=('q', 'p'), parameters=('k',), order=3, param_order=2)
+    d = Descriptor(var_names=('q', 'p'), param_names=('k',), order=3, param_order=2)
     q, p = d.vars()
     (k,) = d.params()
     base = TpsaMap([q + k, 2 * p])
@@ -58,7 +58,7 @@ def test_partial_inverse_with_parameters(complex_needed):
 
 
 def test_exponential_and_logarithm_wrappers_keep_container_types():
-    d = Descriptor(variables=('q', 'p'), order=4)
+    d = Descriptor(var_names=('q', 'p'), order=4)
     q, p = d.vars()
     mapping = TpsaMap([q + p * p, p])
     field = TpsaVectorField(d)
@@ -72,7 +72,7 @@ def test_exponential_and_logarithm_wrappers_keep_container_types():
 
 
 def test_translate_norm_order_and_scalar_field_wrappers():
-    d = Descriptor(variables=('q', 'p'), order=4)
+    d = Descriptor(var_names=('q', 'p'), order=4)
     q, p = d.vars()
     vector = TpsaMap([q, p])
     translated = TRANSLATE(vector, [0.5, -2.0])
@@ -93,7 +93,7 @@ def test_translate_norm_order_and_scalar_field_wrappers():
 
 @pytest.mark.parametrize('complex_needed', [False, True])
 def test_generated_poisson_bracket(complex_needed):
-    d = Descriptor(variables=('q', 'p', 'x', 'px'), order=3)
+    d = Descriptor(var_names=('q', 'p', 'x', 'px'), order=3)
     q, p, x, px = d.vars()
 
     if complex_needed:
@@ -121,8 +121,8 @@ def test_generated_poisson_bracket(complex_needed):
 
 def test_generated_poisson_bracket_native_error_recovery():
     # A native descriptor mismatch must be caught by the generated protected call.
-    d1 = Descriptor(variables=('q', 'p'), order=3)
-    d2 = Descriptor(variables=('x', 'px'), order=4)
+    d1 = Descriptor(var_names=('q', 'p'), order=3)
+    d2 = Descriptor(var_names=('x', 'px'), order=4)
     q, p = d1.var(1), d2.var(2)
     output = d1.zero()
 
@@ -135,3 +135,14 @@ def test_generated_poisson_bracket_native_error_recovery():
     good_p = d1.var(2)
     assert wrapped(native, q.ptr, good_p.ptr, output.ptr, 0) == 0
     assert output.const_part == pytest.approx(1)
+
+
+@pytest.mark.parametrize('complex_needed', [False, True])
+def test_generated_norm_rank_two(complex_needed):
+    d = Descriptor(var_names=('q', 'p'), order=4)
+    q, p = d.vars()
+    tensor = TpsaTensor([[q, p], [q * p, 2 * q]])
+    if complex_needed:
+        tensor = tensor.to_complex()
+    assert tensor.norm() == pytest.approx(MNRM(tensor))
+    assert tensor.T.norm() == pytest.approx(tensor.norm())

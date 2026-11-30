@@ -8,7 +8,7 @@ import numpy as np
 
 from madng_tpsa import ComplexTpsa, Descriptor, TpsaMap, TpsaTensor, TpsaVectorField
 
-d = Descriptor(variables=('q', 'p'), parameters=('k',), order=5, param_order=2)
+d = Descriptor(var_names=('q', 'p'), param_names=('k',), order=5, param_order=2)
 q, p = d.vars()
 k = d.param('k')
 
@@ -19,13 +19,12 @@ assert d.is_valid_monomial((1, 0, 1))
 assert d.monomial_index((1, 0, 0)) >= 0
 assert Descriptor.from_dict(d.to_dict()) is d
 assert d.union(d) is d
-print('Variables:', d.variables, 'parameters:', d.parameters)
+print('Variables:', d.var_names, 'parameters:', d.param_names)
 print('Variable index:', d.var_or_param_index('q'))
 print('Parameter series:', d.params())
 print('Descriptor native pointer:', d.ptr)
-print('Descriptor pointer lookup:', Descriptor.from_ptr(d.ptr, d.variables, d.parameters) is d)
+print('Descriptor pointer lookup:', Descriptor.from_ptr(d.ptr, d.var_names, d.param_names) is d)
 print('Descriptor order limits:', d.order, d.param_order, d.max_orders)
-print('Descriptor formatting:', d.format_polynomial(q))
 print('Constant TPSA:', d.constant(2))
 print('Zero scalar factories:', d.zero(), d.complex_zero())
 print('Named variable factory:', d.var('q'))
@@ -36,7 +35,7 @@ f = 2 + 0.1 * q + 0.05 * p
 print('Scalar native pointer:', f.ptr)
 print('Scalar pointer lookup:', type(f).from_ptr(f.ptr, descriptor=d) is f)
 print('Scalar copy and equality:', f.equals(f.copy()))
-print('Scalar format:', f.format('code'))
+print('Scalar format:', f.format(style='code'))
 print('Scalar coefficient:', f.get((1, 0, 0)))
 print('Nonzero coefficients:', f.monomial_coeffs())
 print('Degree and allocated order:', f.degree, f.truncation_order)
@@ -148,22 +147,85 @@ print(
     tensor.truncate(2).shape,
     tensor.clear_order(1).shape,
 )
+# copy() isolates coefficients; subsequent component assignment introduces
+# aliases again. The tensor-level setter must not modify those external TPSAs.
 modifiable_tensor = tensor.copy()
 modifiable_tensor[0, 0] = q
 modifiable_tensor[1] = TpsaTensor([p, q])
+assert modifiable_tensor[1, 0] is tensor[0, 1] is p
 modifiable_tensor.const_part = 2.0
+assert q.const_part == p.const_part == k.const_part == 0.0
+np.testing.assert_array_equal(tensor.const_part, np.zeros((2, 2)))
 print('Tensor view assignment:', modifiable_tensor.const_part)
+
+# Basic views share slots; advanced selections have independent slots but
+# initially share the underlying TPSA objects. Tensor-level setters replace
+# copies, so a retained scalar is a reference to the previous polynomial.
+shared = TpsaTensor([[q, p], [q, p]])
+basic = shared[0]
+assert isinstance(basic, TpsaTensor)
+old_p = basic[1]
+basic.const_part = [1, 2]
+assert old_p is p and p.const_part == 0.0
+np.testing.assert_array_equal(shared.const_part, [[1, 2], [0, 0]])
+selected = shared[..., [1, 0, 1]]
+assert isinstance(selected, TpsaTensor)
+assert selected[0, 0] is shared[0, 1] is selected[0, 2]
+selected.const_part = 7
+np.testing.assert_array_equal(shared.const_part, [[1, 2], [0, 0]])
+
+# In contrast, direct scalar mutations affect every reference to that TPSA.
+# Use a private scalar here to avoid changing the algebraic variables q/p.
+private = q.copy()
+aliases = TpsaTensor([private, private])
+objects = aliases.to_nparray()
+objects[0].const_part = 5
+assert aliases[1].const_part == private.const_part == 5
+objects[0] = p  # Array slot replacement is independent
+assert aliases[0] is private
+isolated = aliases.copy()
+isolated[0].const_part = 9
+assert private.const_part == isolated[1].const_part == 5
+assert q.const_part == p.const_part == 0.0
+
+# Serialisation restores independent coefficients and does not consume payloads.
+payload = tensor.to_dict()
+restored = TpsaTensor.from_dict(payload)
+assert TpsaTensor.from_dict(payload) == restored
+assert restored[0, 1] is not p
 print('Tensor complex promotion:', tensor.to_complex().is_complex)
 print('Tensor serialization:', TpsaTensor.from_dict(tensor.to_dict()).shape)
 print('Tensor descriptor conversion:', tensor.change_descriptor(d).shape)
-print('Tensor evaluation:', tensor.evaluate((1, 2), parameters=(3,)))
-print('Tensor derivative:', tensor.partial_derivative(('q', 'k')).shape)
+print('Tensor evaluation:', tensor.evaluate((1, 2), param_values=(3,)))
+print('Tensor derivative:', tensor.partial_derivative('q', 'k').shape)
 print('Tensor Hessian shape:', tensor.derivative_tensor(2).shape)
 print('Tensor composition:', tensor.compose(TpsaMap(d)).shape)
+
+# Symbolic substitution preserves tensor shape and the descriptor's inputs.
+print('Tensor with variables set to zero:', tensor.substitute(0.0))
+print('Tensor with parameters set to zero:', tensor.substitute(None, 0.0))
+print('Tensor with variables zero and parameters one:', tensor.substitute(0.0, 1.0))
+print('Tensor with rescaled inputs:', tensor.substitute([2 * q, p]))
+print('Tensor with shifted parameters:', tensor.substitute(None, [k + 0.125]))
+print('Tensor with named replacements:', tensor.substitute(q=2 * q, k=0.5))
+print('Tensor with complex replacement:', tensor.substitute(None, 1j))
+zero_variables = tensor.substitute(np.zeros(d.num_vars))
+assert zero_variables.shape == tensor.shape
+assert zero_variables.flat == tensor.substitute(0.0).flat
+assert zero_variables.flat == (k, d.zero(), d.zero(), k)
+constants = tensor.substitute(0.0, 0.0)
+np.testing.assert_array_equal(constants.const_part, tensor.const_part)
+assert all(component.is_constant() for component in constants.flat)
+
 print('Tensor arithmetic:', (tensor + tensor).shape, (tensor * 2).shape)
 
 # Map construction in named/positional forms and parameter sensitivity.
 identity = TpsaMap(d)
+shared_map = TpsaMap([q, p])
+old_components = shared_map.named_components
+shared_map.set_coefficient('p', (0, 0, 0), 3.0)
+assert old_components['p'] is p and p.const_part == 0.0
+assert shared_map.p == p + 3 and shared_map.p is not p
 map_ = TpsaMap(p=p + k, q=q + p**2)
 print('Named map order:', map_.component_names)
 print('Map named coordinates:', map_.named_components, map_.components)
@@ -180,12 +242,12 @@ print(
     map_.to_complex().is_complex,
 )
 print('Map descriptor conversion:', map_.change_descriptor(d).shape)
-print('Map translation:', map_.translate((1, 0)).evaluate((2, 3), parameters=(4,)))
+print('Map translation:', map_.translate((1, 0)).evaluate((2, 3), param_values=(4,)))
 print('Map pullback:', map_.pullback(q**2).get((0, 4, 0)))
 print('Map composition:', (map_ << identity))
 
 # Map extension adds a new identity output in descriptor order.
-d_extended = Descriptor(variables=('q', 'p', 'r'), parameters=('k',), order=5)
+d_extended = Descriptor(var_names=('q', 'p', 'r'), param_names=('k',), order=5)
 assert map_.extend_descriptor(d_extended).shape == (3,)
 
 # First-order setters
@@ -200,8 +262,8 @@ field = TpsaVectorField.from_generator(generator)
 recovered = field.to_generator()
 lie_map = identity.exp_poisson(generator)
 np.testing.assert_allclose(
-    lie_map.evaluate((0.1, 0.2), parameters=(0.5,)),
-    identity.exp_fgrad(field).evaluate((0.1, 0.2), parameters=(0.5,)),
+    lie_map.evaluate((0.1, 0.2), param_values=(0.5,)),
+    identity.exp_fgrad(field).evaluate((0.1, 0.2), param_values=(0.5,)),
 )
 print('Generator round-trip:', recovered)
 print('Vector-field Lie bracket:', field.lie_bracket(field))

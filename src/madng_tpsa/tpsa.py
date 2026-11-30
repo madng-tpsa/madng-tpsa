@@ -10,15 +10,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, SupportsComplex, SupportsFloat, overload
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
     from typing import Any, Literal
 
+    from ._typing import DerivativeDirection, DerivativeSpec
     from .complex_tpsa import ComplexTpsa
-    from .formatting import FormatStyle
 
 import operator
 from numbers import Integral
-from warnings import warn
 
 import numpy as np
 
@@ -31,7 +30,15 @@ from .madng_definitions import POISBRA
 
 
 class Tpsa(_TpsaBase[float, SupportsFloat]):
-    """A truncated power series in the algebraic space defined by a descriptor."""
+    """A truncated power series in the algebraic space defined by a descriptor.
+
+    Scalar TPSAs are mutable and own their native coefficient allocation.
+    Assignment to another Python name or insertion into a tensor does not
+    copy that allocation. ``const_part``, ``set()``, ``update()`` and
+    ``clear()`` modify the scalar itself and are visible through all aliases.
+    Use ``copy()``, ``copy.copy()`` or ``copy.deepcopy()`` for an independent
+    scalar with the same descriptor.
+    """
 
     __slots__ = ('_descriptor', '_ptr', '__weakref__')
 
@@ -47,24 +54,10 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         ),
     }
 
-    def __init__(
-        self,
-        descriptor: Descriptor,
-        truncation_order: int | None = None,
-        *,
-        order: int | None = None,  # Deprecated: use truncation_order instead of order
-    ) -> None:
+    def __init__(self, descriptor: Descriptor, truncation_order: int | None = None) -> None:
         """Create a zero series on ``descriptor``."""
-        if truncation_order is None and order is not None:
-            warn(
-                'The order property is deprecated, use truncation_order instead.',
-                FutureWarning,
-                stacklevel=2,
-            )
-            truncation_order = order
         if truncation_order is None:
             truncation_order = lib.mad_tpsa_dflt
-
         self._descriptor = descriptor
         self._ptr = lib.mad_tpsa_newd(descriptor.ptr, truncation_order)
         descriptor._tpsas[int(ffi.cast('uintptr_t', self._ptr))] = self
@@ -138,7 +131,11 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
 
     @property
     def ptr(self) -> Any:
-        """Low-level TPSA pointer for consumers marshalling across an ABI."""
+        """Borrow the native TPSA pointer; keep this scalar alive while using it.
+
+        Do not free it or adopt it into another owning wrapper. Native writes
+        mutate this scalar and all aliases, including tensor components.
+        """
         return self._ptr
 
     @property
@@ -165,7 +162,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
 
     @const_part.setter
     def const_part(self, value: SupportsFloat) -> None:
-        """Set the constant coefficient."""
+        """Mutate this scalar's constant coefficient, including all its aliases."""
         lib.mad_tpsa_seti(self._ptr, 0, 0.0, float(value))
 
     def get(self, monomial: Iterable[int]) -> float:
@@ -174,15 +171,6 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         self._check_monomial(monomial_orders)
         monomial_arr = ffi.new('unsigned char[]', monomial_orders)
         return lib.mad_tpsa_getm(self._ptr, len(monomial_orders), monomial_arr)
-
-    def set_const_part(self, value: SupportsFloat) -> None:
-        """Set the constant coefficient (deprecated)."""
-        warn(
-            "The method 'set_const_part' is deprecated; use the setter for 'const_part' instead.",
-            FutureWarning,
-            stacklevel=2,
-        )
-        lib.mad_tpsa_seti(self._ptr, 0, 0.0, float(value))
 
     def set(self, monomial: Iterable[int], value: SupportsFloat) -> None:
         """Set the coefficient for ``monomial``."""
@@ -244,26 +232,20 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         """Set all coefficients to zero in place."""
         lib.mad_tpsa_clear(self._ptr)
 
+    def _first_order(self, start: int, count: int) -> list[float]:
+        # First-order coefficient k sits at index 1 + k (variables, then parameters).
+        values = np.zeros(count)
+        lib.mad_tpsa_getv(self._ptr, 1 + start, count, ffi.from_buffer('double[]', values))
+        return values.tolist()
+
     def grad(self) -> list[float]:
         """First-order coefficients for the descriptor variables."""
-        monomial_len = self.descriptor.monomial_length
-        grad = []
-        for var_idx in range(self.descriptor.num_vars):
-            monomial = [0] * monomial_len
-            monomial[var_idx] = 1
-            grad.append(self.get(monomial))
-        return grad
+        return self._first_order(0, self.descriptor.num_vars)
 
     def param_grad(self) -> list[float]:
         """First-order coefficients for the descriptor parameters."""
-        attrs = self.descriptor._get_descriptor_attrs()
-        monomial_len = attrs.num_vars + attrs.num_params
-        param_grad = []
-        for param_idx in range(attrs.num_params):
-            monomial = [0] * monomial_len
-            monomial[attrs.num_vars + param_idx] = 1
-            param_grad.append(self.get(monomial))
-        return param_grad
+        descriptor = self.descriptor
+        return self._first_order(descriptor.num_vars, descriptor.num_params)
 
     def copy(self) -> Tpsa:
         """Return an independent copy of this series."""
@@ -271,37 +253,41 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         lib.mad_tpsa_copy(self._ptr, result._ptr)
         return result
 
-    def integrate(self, variable: int | str | Tpsa) -> Tpsa:
-        """Return the formal integral with respect to ``variable``.
+    def integrate(self, wrt: DerivativeDirection) -> Tpsa:
+        """Return the formal integral with respect to ``wrt``.
 
         Parameters
         ----------
-        variable
+        wrt
             May be a label, a 1-based variable/parameter index, or a TPSA identity
             variable with exactly one first-order monomial of coefficient 1. See
             :meth:`_resolve_single_monomial` for accepted inputs.
         """
-        variable_index = self._integration_index(variable)
+        variable_index = self._integration_index(wrt)
         result = self.descriptor.zero(order=self.truncation_order)
         lib.mad_tpsa_integ(self._ptr, result._ptr, variable_index)
         return result
 
-    def derivative(self, variable: int | str | tuple[int, ...] | Tpsa) -> Tpsa:
-        """Return a partial derivative with respect to ``variable``.
+    def derivative(self, *wrt: DerivativeSpec, orders: Sequence[int] | None = None) -> Tpsa:
+        """Differentiate along one or more directions, optionally with multiplicities.
 
-        Parameters
-        ----------
-        variable
-            May be a label, a 1-based variable/parameter index, a monomial tuple,
-            or a TPSA with exactly one non-constant coefficient equal to one. See
-            :meth:`_resolve_single_monomial` for accepted inputs.
+        Examples: ``f.derivative(('k', 2), 'q')`` or
+        ``f.derivative(orders=(1, 0, 2))``. Direction indices are 1-based.
         """
-        monomial = self._resolve_single_monomial(variable)
-        if any(monomial[self.descriptor.num_vars :]):
-            # MAD-NG's multi-index derivative omits parameter multiplicities.
-            # Repeated first derivatives retain the correct factorial factors.
+        from ._derivatives import resolve_derivative_orders
+
+        return self._derivative_from_orders(
+            resolve_derivative_orders(self.descriptor, *wrt, orders=orders)
+        )
+
+    def _derivative_from_orders(self, orders: tuple[int, ...]) -> Tpsa:
+        """Differentiate using an already validated exponent vector."""
+        if sum(orders) > self.truncation_order or not self.descriptor.is_valid_monomial(orders):
+            return self.descriptor.zero(order=self.truncation_order)
+        if any(orders[self.descriptor.num_vars :]):
+            # Native multi-index derivatives omit parameter multiplicities.
             current: Tpsa = self
-            for index, multiplicity in enumerate(monomial, start=1):
+            for index, multiplicity in enumerate(orders, start=1):
                 for _ in range(multiplicity):
                     result = self.descriptor.zero(order=self.truncation_order)
                     lib.mad_tpsa_deriv(current._ptr, result._ptr, index)
@@ -309,8 +295,8 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
             return current
 
         result = self.descriptor.zero(order=self.truncation_order)
-        monomial_arr = ffi.new('unsigned char[]', monomial)
-        lib.mad_tpsa_derivm(self._ptr, result._ptr, len(monomial), monomial_arr)
+        monomial_arr = ffi.new('unsigned char[]', orders)
+        lib.mad_tpsa_derivm(self._ptr, result._ptr, len(orders), monomial_arr)
         return result
 
     def poisson_bracket(self, other: Tpsa, num_pairs: Literal['all'] | int = 'all') -> Tpsa:
@@ -331,16 +317,6 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
                 )
 
         return POISBRA(self, other, nv=c_num_vars)
-
-    def format(self, style: FormatStyle = 'code') -> object:
-        """Format this series as code, LaTeX math, or a rich table.
-
-        Parameters
-        ----------
-        style
-            Output style. See :data:`madng_tpsa.formatting.FormatStyle`.
-        """
-        return self.descriptor.format_polynomial(self, style=style)
 
     # --- arithmetic (fresh result on the same descriptor; scalars mix freely) --- #
 

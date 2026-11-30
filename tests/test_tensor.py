@@ -19,8 +19,8 @@ from madng_tpsa._cffi import ffi
 
 def _descriptor(*, params: bool = False) -> Descriptor:
     return Descriptor(
-        variables=('tensor_x', 'tensor_px'),
-        parameters=('tensor_k',) if params else (),
+        var_names=('tensor_x', 'tensor_px'),
+        param_names=('tensor_k',) if params else (),
         order=4,
         param_order=2,
     )
@@ -103,8 +103,8 @@ def test_constructor_rejects_bad_explicit_shape(shape: tuple[int, ...]) -> None:
 
 
 def test_constructor_rejects_different_labelled_descriptors() -> None:
-    dx = Descriptor(variables=('tensor_d1_x', 'tensor_d1_px'), order=4)
-    dy = Descriptor(variables=('tensor_d2_x', 'tensor_d2_px'), order=4)
+    dx = Descriptor(var_names=('tensor_d1_x', 'tensor_d1_px'), order=4)
+    dy = Descriptor(var_names=('tensor_d2_x', 'tensor_d2_px'), order=4)
     assert dx.ptr == dy.ptr
     assert dx is not dy
     with pytest.raises(ValueError, match='Descriptor'):
@@ -200,7 +200,7 @@ def test_setitem_rejects_incompatible_values_without_mutation() -> None:
     with pytest.raises(TypeError):
         tensor[0, 0] = cast('Any', d.complex_zero())
     with pytest.raises(ValueError, match='[Dd]escriptor'):
-        different = Descriptor(variables=('tensor_wrong_x', 'tensor_wrong_px'), order=4)
+        different = Descriptor(var_names=('tensor_wrong_x', 'tensor_wrong_px'), order=4)
         tensor[0, 0] = different.zero()
     with pytest.raises(ValueError, match='[Ss]hape'):
         tensor[0] = TpsaTensor(_components(d, 3))
@@ -238,8 +238,8 @@ def test_copy_of_partial_view_is_independent_and_compact() -> None:
 @pytest.mark.parametrize('already_complex', [False, True])
 def test_to_complex_returns_deep_copy_even_when_already_complex(*, already_complex: bool) -> None:
     d = _descriptor()
-    values = [d.complex_zero(), d.complex_zero()] if already_complex else _components(d, 2)
-    tensor = TpsaTensor(values)
+    components = [d.complex_zero(), d.complex_zero()] if already_complex else _components(d, 2)
+    tensor = TpsaTensor(components)
     promoted = tensor.to_complex()
     assert promoted is not tensor
     assert promoted.is_complex
@@ -309,8 +309,8 @@ def test_complex_const_part_assignment_preserves_imaginary_part() -> None:
 
 def test_serialization_round_trip_of_partial_view() -> None:
     d = _descriptor(params=True)
-    values = _components(d, 6)
-    tensor = TpsaTensor(values, shape=(2, 3))
+    components = _components(d, 6)
+    tensor = TpsaTensor(components, shape=(2, 3))
     view = tensor[1]
     encoded = view.to_dict(tol=0)
     recreated = TpsaTensor.from_dict(encoded)
@@ -323,8 +323,8 @@ def test_serialization_round_trip_of_partial_view() -> None:
 
 
 def test_tensor_change_descriptor_converts_each_component_and_copies() -> None:
-    old = Descriptor(variables=('tensor_conv_x', 'tensor_conv_px'), order=4)
-    new = Descriptor(variables=('tensor_conv_px', 'tensor_conv_x'), order=4)
+    old = Descriptor(var_names=('tensor_conv_x', 'tensor_conv_px'), order=4)
+    new = Descriptor(var_names=('tensor_conv_px', 'tensor_conv_x'), order=4)
     first = old.zero()
     first.set((2, 1), 5)
     tensor = TpsaTensor([first, old.zero()], shape=(1, 2))
@@ -340,12 +340,12 @@ def test_tensor_change_descriptor_converts_each_component_and_copies() -> None:
 
 
 def test_change_descriptor_honours_explicit_remapping_with_same_descriptor() -> None:
-    d = Descriptor(variables=('tensor_remap_x', 'tensor_remap_px'), order=4)
+    d = Descriptor(var_names=('tensor_remap_x', 'tensor_remap_px'), order=4)
     t = d.var('tensor_remap_x')
     tensor = TpsaTensor([t])
     swapped = tensor.change_descriptor(
         d,
-        variable_map={
+        var_name_map={
             'tensor_remap_x': 'tensor_remap_px',
             'tensor_remap_px': 'tensor_remap_x',
         },
@@ -375,20 +375,20 @@ def test_evaluate_with_parameters() -> None:
     g.set((0, 1, 0), -1)
     t = TpsaTensor([[f], [g]])
     np.testing.assert_allclose(
-        t.evaluate([5, 6], parameters=[7]),
+        t.evaluate([5, 6], param_values=[7]),
         [[31], [-6]],
     )
-    with pytest.raises(ValueError, match='[Pp]arameter'):
-        t.evaluate([5, 6], parameters=[1, 2])
-    with pytest.raises(ValueError, match='[Cc]oordinate'):
-        t.evaluate([5], parameters=[7])
+    with pytest.raises(ValueError, match='Expected 1 parameter values, got 2'):
+        t.evaluate([5, 6], param_values=[1, 2])
+    with pytest.raises(ValueError, match='Expected 2 variable values, got 1'):
+        t.evaluate([5], param_values=[7])
 
 
 def test_evaluate_complex_coordinates_without_mutating_real_tensor() -> None:
     d = _descriptor()
     x, px = d.vars()
     tensor = TpsaTensor([x * x, px])
-    with pytest.warns(UserWarning, match='Assigning complex coordinates to a real TpsaTensor'):
+    with pytest.warns(UserWarning, match='Evaluating a real TpsaTensor at complex values.'):
         result = tensor.evaluate([1 + 2j, 3.0])
     assert result.dtype.kind == 'c'
     np.testing.assert_allclose(result, [-3 + 4j, 3])
@@ -410,9 +410,10 @@ def test_const_part_assignment_on_view_leaves_siblings_unchanged() -> None:
     tensor = TpsaTensor(series, shape=(2, 3))
     view = tensor[1]
     view.const_part = [10, 20, 30]
-
     np.testing.assert_array_equal(tensor.const_part, [[0, 0, 0], [10, 20, 30]])
-    assert all(tensor.flat[i] is series[i] for i in range(6))
+    assert all(tensor.flat[i] is series[i] for i in range(3))
+    assert all(tensor.flat[i] is not series[i] for i in range(3, 6))
+    assert all(t.const_part == 0 for t in series)
 
 
 def test_const_part_real_accepts_zero_imaginary_part() -> None:
@@ -436,7 +437,7 @@ def test_const_part_rejection_is_atomic() -> None:
 
 def test_change_descriptor_of_view_creates_compact_independent_result() -> None:
     old = _descriptor()
-    new = Descriptor(variables=('tensor_px', 'tensor_x'), order=4)
+    new = Descriptor(var_names=('tensor_px', 'tensor_x'), order=4)
     x, px = old.vars()
     t = TpsaTensor([x, px, 2 * x, 3 * px], shape=(2, 2))
     view = t[1]
@@ -475,7 +476,7 @@ def test_compose_rank_two_with_params_and_complex_substitution() -> None:
     assert result.shape == (2, 2)
     assert result.is_complex
     np.testing.assert_allclose(
-        result.evaluate((2, 3), parameters=(4,)),
+        result.evaluate((2, 3), param_values=(4,)),
         [[7 + 1j, 3], [9 + 3j, 8 + 6j]],
     )
     assert not outer.is_complex
@@ -517,7 +518,7 @@ def test_evaluate_tensor_more_components_than_variables_with_params():
     assert tensor.size > d.num_vars
 
     np.testing.assert_allclose(
-        tensor.evaluate([2, 3], parameters=[4]),
+        tensor.evaluate([2, 3], param_values=[4]),
         [[6, 3, 5], [6, 4, 8]],
     )
 
@@ -538,14 +539,14 @@ def test_evaluate_partial_view_with_parameters():
 
     assert view.shape == (3,)
     np.testing.assert_allclose(
-        view.evaluate([2, 3], parameters=[4]),
+        view.evaluate([2, 3], param_values=[4]),
         [6, 4, 8],
     )
 
 
 @pytest.mark.parametrize('complex_series', [False, True], ids=['real', 'complex'])
 def test_numpy_array_of_tpsas(*, complex_series: bool) -> None:
-    d = Descriptor(variables=('array_x', 'array_px'), order=4)
+    d = Descriptor(var_names=('array_x', 'array_px'), order=4)
     x, px = d.vars()
 
     components = [x, px, x + px, x * px]
@@ -581,7 +582,7 @@ def test_numpy_array_of_tpsas(*, complex_series: bool) -> None:
 
 
 def test_numpy_array_of_mixed_tpsas() -> None:
-    d = Descriptor(variables=('mixed_x', 'mixed_px'), order=4)
+    d = Descriptor(var_names=('mixed_x', 'mixed_px'), order=4)
     x, px = d.vars()
 
     complex_px = ComplexTpsa.from_tpsa(px)
@@ -609,3 +610,175 @@ def test_numpy_array_of_mixed_tpsas() -> None:
         tensor.evaluate([2, 3]),
         [[2, 3]],
     )
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        [1, 0],
+        (Ellipsis, [3, 0, 2]),
+        (Ellipsis, [3, 0, 3]),
+        (Ellipsis, [-1, -2]),
+        (Ellipsis, [1]),
+        (Ellipsis, np.array([2, 0])),
+        (Ellipsis, np.array([True, False, True, False])),
+        ([1, 0], slice(None), [3, 1]),
+        (None, Ellipsis, [2, 0]),
+        (slice(None), [2, 0], slice(None)),
+    ],
+)
+def test_advanced_indexing(key: object) -> None:
+    d = _descriptor()
+    tensor = TpsaTensor(_components(d, 24), shape=(2, 3, 4))
+    result = tensor[key]
+    expected = tensor.const_part[cast('Any', key)]
+    assert isinstance(result, TpsaTensor)
+    assert result.shape == expected.shape
+    assert result.descriptor is d
+    np.testing.assert_array_equal(result.const_part, expected)
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        (Ellipsis, [3, 0, 2]),
+        (Ellipsis, [3, 0, 3]),
+        ([2, 0], slice(None), [3, 1]),
+    ],
+)
+def test_advanced_indexing_on_view(key: object) -> None:
+    d = _descriptor()
+    tensor = TpsaTensor(_components(d, 24), shape=(2, 3, 4))
+    view = tensor[::-1].transpose(1, 0, 2)[..., ::-1]
+    assert isinstance(view, TpsaTensor)
+    result = view[key]
+    expected = view.const_part[cast('Any', key)]
+    assert isinstance(result, TpsaTensor)
+    assert result.shape == expected.shape
+    np.testing.assert_array_equal(result.const_part, expected)
+    _assert_ptrs(result.pointer_array, result.flat)
+
+
+def test_advanced_indexing_storage() -> None:
+    d = _descriptor()
+    tensor = TpsaTensor(_components(d, 12), shape=(3, 4))
+    selected = tensor[..., [3, 0, 3]]
+    assert isinstance(selected, TpsaTensor)
+    assert selected._storage is not tensor._storage
+    assert selected[0, 0] is tensor[0, 3]
+    assert selected[0, 1] is tensor[0, 0]
+    assert selected[0, 2] is tensor[0, 3]
+    # Mutating the polynomial affects all references.
+    selected[0, 0].const_part = 42
+    assert tensor[0, 3].const_part == 42
+    assert selected[0, 2].const_part == 42
+    # Replacing a reference does not affect the original tensor.
+    replacement = d.zero()
+    selected[0, 0] = replacement
+    assert selected[0, 0] is replacement
+    assert tensor[0, 3] is not replacement
+    _assert_ptrs(selected.pointer_array, selected.flat)
+    _assert_ptrs(tensor.pointer_array, tensor.flat)
+
+
+def test_advanced_indexing_assignment() -> None:
+    d = _descriptor()
+    tensor = TpsaTensor(_components(d, 12), shape=(3, 4))
+    expected = tensor.const_part.copy()
+    expected[..., [0, 2]] = expected[..., [2, 0]]
+    tensor[..., [0, 2]] = tensor[..., [2, 0]]
+    np.testing.assert_array_equal(tensor.const_part, expected)
+    _assert_ptrs(tensor.pointer_array, tensor.flat)
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        (Ellipsis, []),
+        (Ellipsis, [4]),
+        (Ellipsis, [-5]),
+        (Ellipsis, [1.5]),
+        (Ellipsis, [True, False]),
+    ],
+)
+def test_advanced_indexing_invalid(key: object) -> None:
+    d = _descriptor()
+    tensor = TpsaTensor(_components(d, 12), shape=(3, 4))
+    with pytest.raises(IndexError):
+        _ = tensor[key]
+
+
+def test_const_part_does_not_modify_external_tpsas() -> None:
+    d = _descriptor(params=True)
+    q, p = d.vars()
+    (k,) = d.params()
+    tensor = TpsaTensor([[q + k, p], [q * p, k + p**2]])
+    tensor.const_part = 7
+    assert tensor[0, 0] == 7 + q + k
+    assert tensor[0, 1] == 7 + p
+    assert tensor[1, 0] == 7 + q * p
+    assert tensor[1, 1] == 7 + k + p**2
+    assert q.const_part == 0
+    assert p.const_part == 0
+    assert k.const_part == 0
+
+
+def test_const_part_with_repeated_components() -> None:
+    d = _descriptor()
+    q, p = d.vars()
+    tensor = TpsaTensor([q, q, p, p])
+    tensor.const_part = [1, 2, 3, 4]
+    np.testing.assert_array_equal(tensor.const_part, [1, 2, 3, 4])
+    assert tensor[0] == q + 1
+    assert tensor[1] == q + 2
+    assert tensor[2] == p + 3
+    assert tensor[3] == p + 4
+    assert q.const_part == 0
+    assert p.const_part == 0
+
+
+def test_const_part_on_basic_and_advanced_views() -> None:
+    d = _descriptor()
+    q, p = d.vars()
+    tensor = TpsaTensor([[q, p], [q, p]])
+    basic = tensor[0]
+    basic.const_part = [1, 2]
+    np.testing.assert_array_equal(tensor.const_part, [[1, 2], [0, 0]])
+    advanced = tensor[..., [1, 0]]
+    advanced.const_part = 7
+    np.testing.assert_array_equal(advanced.const_part, [[7, 7], [7, 7]])
+    np.testing.assert_array_equal(tensor.const_part, [[1, 2], [0, 0]])
+    assert q.const_part == 0
+    assert p.const_part == 0
+
+
+@pytest.mark.parametrize('shape', [(4,), (3, 4), (2, 3, 4), (2, 2, 3, 4)])
+@pytest.mark.parametrize('ii', [0, 2, -1, np.int64(1)])
+def test_ellipsis_last_axis(shape, ii) -> None:
+    d = _descriptor()
+    parts = _components(d, int(np.prod(shape)))
+    tensor = TpsaTensor(parts, shape=shape)
+    result = tensor[..., ii]
+    expected = tensor[(slice(None),) * (len(shape) - 1) + (ii,)]
+    if len(shape) == 1:
+        assert result is expected
+    else:
+        assert isinstance(result, TpsaTensor)
+        assert isinstance(expected, TpsaTensor)
+        assert result.shape == shape[:-1]
+        assert all(a is b for a, b in zip(result.flat, expected.flat, strict=True))
+
+
+def test_ellipsis_shared_storage() -> None:
+    d = _descriptor()
+    parts = _components(d, 12)
+    tensor = TpsaTensor(parts, shape=(3, 4))
+    view = tensor[..., 2]
+    assert isinstance(view, TpsaTensor)
+    assert view.shape == (3,)
+    assert view[0] is parts[2]
+    assert view[1] is parts[6]
+    assert view[2] is parts[10]
+    replacement = d.var('tensor_x')
+    view[1] = replacement
+    assert tensor[1, 2] is replacement

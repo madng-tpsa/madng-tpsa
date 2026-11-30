@@ -599,7 +599,7 @@ class MadngFunction:
                 values[indexes[1]],
                 extend_left=self.extend_left,
                 extend_right=self.extend_right,
-                reorder_variables=self.reorder_variables,
+                allow_var_reordering=self.reorder_variables,
             )
             if complex_needed and not already_complex:
                 if not _series_is_complex(left):
@@ -613,11 +613,11 @@ class MadngFunction:
         common = first
         for obj in known[1:]:
             if obj.descriptor is not common:
-                variables = obj.descriptor.variables
+                variables = obj.descriptor.var_names
                 compatible = (
-                    set(variables) == set(common.variables)
+                    set(variables) == set(common.var_names)
                     if self.reorder_variables
-                    else variables == common.variables
+                    else variables == common.var_names
                 )
                 if not compatible:
                     err_mess = 'Incompatible descriptor variables or variable order'
@@ -1048,6 +1048,19 @@ class MadngFunction:
                 put(f'_c_{name} = {name} if type({name}) is int else int({name})')
             else:
                 put(f'_c_{name} = {name} if type({name}) is float else float({name})')
+        # MAD-NG's compose alias check reads abs(na) entries of mb instead
+        # of nb. Pad only the backing buffer; keep the actual native size.
+        # This is a bug in MAD-NG.
+        # Remove when the upstream alias check uses the correct length.
+        if self.name == 'mad_tpsa_compose':
+            na, nb, mb = (names[self._names[n]] for n in ('na', 'nb', 'mb'))
+            put(f'if abs(_c_{na}) > _c_{nb}:')
+            put(
+                f"_c_{mb} = _ffi.new('void*[]', "
+                f'[_c_{mb}[i] for i in range(_c_{nb})] + '
+                f'[_ffi.NULL] * (abs(_c_{na}) - _c_{nb}))',
+                2,
+            )
         params = ['_fn', *('_c_' + n for n in names)]
         if self.real.return_type != 'void':
             put(f"_return = _ffi.new('{_C_TYPES[self.real.return_type]} *')")
