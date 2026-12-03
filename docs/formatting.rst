@@ -30,6 +30,27 @@ It does not require IPython. A compatible frontend such as Jupyter renders
 the expression; in a terminal, use ``print(tensor.format(style='math'))``
 to inspect the raw LaTeX (also accessible through the ``data`` property).
 
+Phasor coordinates
+------------------
+
+The Python-compatible labels ``hx_plus``, ``hx_minus``, ``hy_plus``,
+``hy_minus``, ``hs_plus`` and ``hs_minus`` are displayed as signed phasors
+in Unicode, mathematics and coefficient tables. For example, ``hx_plus``
+is shown as ``hₓ⁺`` or :math:`h_x^+`. Powers are parenthesised to distinguish
+the exponent from the phasor sign: ``(hₓ⁺)²`` or :math:`(h_x^+)^2`.
+Code-like formatting retains the literal Python identifiers.
+
+.. code-block:: python
+
+    from madng_tpsa import Descriptor
+
+    d = Descriptor(var_names=('hx_plus', 'hx_minus'), order=3)
+    hp, hm = d.vars()
+    print((hp**2 * hm).format())  # (hₓ⁺)²·hₓ⁻
+
+This is a display convention only; it does not change the descriptor,
+Poisson tensor or polynomial coefficients.
+
 .. autodata:: madng_tpsa.formatting.FormatStyle
 
 .. autofunction:: madng_tpsa.formatting.format_polynomial

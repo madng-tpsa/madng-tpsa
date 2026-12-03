@@ -216,8 +216,19 @@ def format_coeff(coef: SupportsFloat) -> str:
     return f'{base}·10{to_superscript(str(exponent))}'
 
 
+def _parse_phasor_name(coord: str) -> tuple[str, str] | None:
+    base, _, suffix = coord.rpartition('_')
+    if base in ('hx', 'hy', 'hs') and suffix in ('plus', 'minus'):
+        return base[1], '+' if suffix == 'plus' else '-'
+    return None
+
+
 def format_coord(coord: str) -> str:
-    """Format a coordinate with Greek letters and potential subscripts for momenta."""
+    """Format Greek letters, momenta and signed phasor coordinates."""
+    phasor = _parse_phasor_name(coord)
+    if phasor is not None:
+        plane, sign = phasor
+        return f'h{to_subscript(plane)}{to_superscript(sign)}'
     new_coord = _GREEK_MAP.get(coord, coord)
     if new_coord == coord and coord.startswith('p') and len(coord) > 1:
         # Try momenta
@@ -336,7 +347,11 @@ def _format_unicode(coeffs: dict[tuple[int, ...], float | complex], labels: Sequ
         coeffs,
         formatted_labels,
         separator='·',
-        format_power=lambda label, exponent: f'{label}{to_superscript(exponent)}',
+        format_power=lambda label, exponent: (
+            f'({label}){to_superscript(exponent)}'
+            if label.endswith(('⁺', '⁻'))
+            else f'{label}{to_superscript(exponent)}'
+        ),
         format_coeff=format_coeff,
     )
 
@@ -352,24 +367,10 @@ def _format_code(coeffs: dict[tuple[int, ...], float | complex], labels: Sequenc
 
 
 def _format_coord_latex(coord: str) -> str:
-    # latin_greek = {
-    #     'Alpha': 'A',
-    #     'Beta': 'B',
-    #     'Epsilon': 'E',
-    #     'Zeta': 'Z',
-    #     'Eta': 'H',
-    #     'Iota': 'I',
-    #     'Kappa': 'K',
-    #     'Mu': 'M',
-    #     'Nu': 'N',
-    #     'Omicron': 'O',
-    #     'omicron': 'o',
-    #     'Rho': 'P',
-    #     'Tau': 'T',
-    #     'Chi': 'X',
-    # }
-    # if coord in latin_greek:
-    #     return latin_greek[coord]
+    phasor = _parse_phasor_name(coord)
+    if phasor is not None:
+        plane, sign = phasor
+        return rf'h_{{{plane}}}^{{{sign}}}'
     if coord in _GREEK_MAP:
         return '\\' + coord
     if coord.startswith('p') and (coord[1:] in _GREEK_MAP or coord[1:] in ('x', 'y', 'z', 't')):
@@ -406,7 +407,11 @@ def _format_latex(coeffs: _Coefficients, labels: Sequence[str]) -> str:
         coeffs,
         tuple(_format_coord_latex(label) for label in labels),
         separator=' ',
-        format_power=lambda label, exponent: rf'{label}^{{{exponent}}}',
+        format_power=lambda label, exponent: (
+            rf'({label})^{{{exponent}}}'
+            if label.endswith(('^{+}', '^{-}'))
+            else rf'{label}^{{{exponent}}}'
+        ),
         format_coeff=_format_latex_coeff,
         imaginary_unit=r'\mathrm{i}',
     )
@@ -482,12 +487,17 @@ def _factors(
     return factors
 
 
+def _format_table_label(label: str) -> str:
+    # Preserve the existing literal table labels for ordinary coordinates.
+    return format_coord(label) if _parse_phasor_name(label) is not None else label
+
+
 def _create_table(labels: Sequence[str], prefix: Sequence[str] = ()) -> PrintableTable:
     table = PrintableTable(show_header=True, title=None, header_style='bold deep_pink2')
     for label in prefix:
         table.add_column(label, justify='left', style='bold green', no_wrap=True)
     for label in labels:
-        table.add_column(label, justify='right')
+        table.add_column(_format_table_label(label), justify='right')
     table.add_column('coefficient', justify='right', style='cyan')
     return table
 
@@ -611,7 +621,11 @@ def _format_tensor(
         indices = product(*(range(n) for n in shape))
         for i, (index, tpsa) in enumerate(zip(indices, selected, strict=False)):
             coeffs, truncated = _select_coefficients(tpsa, max_terms, tol)
-            row_indices = (names[i],) if names is not None else tuple(str(j) for j in index)
+            row_indices = (
+                (_format_table_label(names[i]),)
+                if names is not None
+                else tuple(str(j) for j in index)
+            )
             _add_polynomial_rows(
                 table,
                 coeffs,
