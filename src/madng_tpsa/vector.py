@@ -32,6 +32,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from ._cffi import ffi, lib
+from ._poisson import normalise_pair_factors
 from ._typing import TpsaSeriesT
 from .complex_tpsa import ComplexTpsa
 from .descriptor import Descriptor
@@ -687,11 +688,18 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
 
     @classmethod
     def from_generator(
-        cls, generator: Tpsa | ComplexTpsa
+        cls,
+        generator: Tpsa | ComplexTpsa,
+        *,
+        pair_factors: Sequence[float | complex] | None = None,
     ) -> TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]:
-        """Construct the native Hamiltonian vector field ``F = -S grad(f)``.
+        """Construct the Hamiltonian vector field ``F = -P grad(f)``.
 
-        ``M.exp_poisson(f)`` applies ``M.exp_fgrad(F)`` with this field.
+        The default Poisson tensor P is the native canonical matrix S.
+        ``pair_factors`` gives one finite, nonzero constant multiplier per
+        canonical pair (e.g. -2j for a MAD-NG phasor pair). Non-real factors
+        promote the field to complex. External parameters remain spectators.
+        ``M.exp_poisson(f, pair_factors=...)`` uses this same convention.
         """
         if not isinstance(generator, (Tpsa, ComplexTpsa)):
             err_mess = 'Generator must be a Tpsa or ComplexTpsa'
@@ -700,6 +708,11 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         if descriptor.num_vars % 2:
             err_mess = 'Hamiltonian fields require an even number of variables'
             raise ValueError(err_mess)
+        factors = (
+            normalise_pair_factors(pair_factors, descriptor.num_vars // 2)
+            if pair_factors is not None
+            else None
+        )
         if isinstance(generator, ComplexTpsa):
             output = [
                 descriptor.complex_zero(order=descriptor.order) for _ in range(descriptor.num_vars)
@@ -718,6 +731,13 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         )
         if status:
             generator._raise_mad_error()
+        if factors is not None and any(factor != 1 for factor in factors):
+            return cast(
+                'TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]',
+                TpsaVectorField(
+                    [component * factors[i // 2] for i, component in enumerate(output)]
+                ),
+            )
         return cast('TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]', TpsaVectorField(output))
 
     def to_generator(
@@ -727,13 +747,17 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         validate: bool = True,
         atol: float = 1e-12,
         rtol: float = 1e-10,
+        pair_factors: Sequence[float | complex] | None = None,
     ) -> Tpsa | ComplexTpsa:
-        """Recover a scalar generator from a Hamiltonian vector field ``int_0^x S F(x';0) dx'``.
+        """Recover a scalar generator from a Hamiltonian vector field.
 
         Use MAD-NG's native ``fld2vec`` to invert ``from_generator``:
-        the map is interpreted as ``F = -S grad(f)``, with canonical
-        variable ordering ``(q1, p1, q2, p2, ...)``. The recovered generator
-        has its phase-space-independent integration term ``C(parameters)``
+        the field is interpreted as ``F = -P grad(f)``, with canonical
+        variable ordering ``(q1, p1, q2, p2, ...)``. ``pair_factors`` specifies
+        the same constant pair multipliers of P as in ``from_generator``.
+        Each pair is divided by its factor before native integration.
+        The recovered generator has its phase-space-independent integration
+        term ``C(parameters)``
         fixed to zero. With extend_order=True, use a descriptor of one
         higher total order, increasing the individual variable caps by one
         and preserving the parameter caps. This makes the top-order
@@ -751,6 +775,11 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         if not np.isfinite(atol) or not np.isfinite(rtol) or atol < 0 or rtol < 0:
             err_mess = 'Validation tolerances must be finite and non-negative'
             raise ValueError(err_mess)
+        factors = (
+            normalise_pair_factors(pair_factors, self.num_vars // 2)
+            if pair_factors is not None
+            else None
+        )
         if extend_order:
             d = self.descriptor
             gd = Descriptor(
@@ -762,10 +791,23 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
                 + d.max_orders[d.num_vars :],
             )
             if self.norm() == 0.0:
-                return gd.complex_zero() if self.is_complex else gd.zero()
+                complex_needed = self.is_complex or (
+                    factors is not None and any(isinstance(f, complex) for f in factors)
+                )
+                return gd.complex_zero() if complex_needed else gd.zero()
             lifted = self.change_descriptor(gd, truncation_order=gd.order)
-            return lifted.to_generator(validate=validate, atol=atol, rtol=rtol)
-        if self.is_complex:
+            return lifted.to_generator(
+                validate=validate, atol=atol, rtol=rtol, pair_factors=factors
+            )
+        source: TpsaVectorField = self
+        if factors is not None and any(factor != 1 for factor in factors):
+            source = TpsaVectorField(
+                [
+                    cast('Tpsa | ComplexTpsa', component) / factors[i // 2]
+                    for i, component in enumerate(self.flat)
+                ]
+            )
+        if source.is_complex:
             result = self.descriptor.complex_zero(order=self.descriptor.order)
             protected_func = lib.madng_ctpsa_protected_map_to_scalar_call
             func = lib.mad_ctpsa_fld2vec
@@ -776,11 +818,11 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         status = protected_func(
             func,
             self.num_vars,
-            self.pointer_array,
+            source.pointer_array,
             result.ptr,
         )
         if status:
-            self.flat[0]._raise_mad_error()
+            source.flat[0]._raise_mad_error()
 
         if self.num_params:
             # Work around upstream fld2vec's 0/0 in parameter-only slots.
@@ -799,7 +841,7 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
                 result = result._with_coefficients(values)
 
         if validate:
-            rebuilt = TpsaVectorField.from_generator(result)
+            rebuilt = TpsaVectorField.from_generator(result, pair_factors=factors)
             for name, original, reconstructed in zip(
                 self.component_names, self.flat, rebuilt.flat, strict=True
             ):

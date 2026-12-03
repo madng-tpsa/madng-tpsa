@@ -23,6 +23,7 @@ import numpy as np
 
 from . import _cffi
 from ._cffi import ffi, lib
+from ._poisson import normalise_pair_factors
 from ._tpsa_base import _JsonCoefficient, _TpsaBase
 from .descriptor import Descriptor
 from .errors import TpsaError
@@ -306,8 +307,37 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         lib.mad_tpsa_derivm(self._ptr, result._ptr, len(orders), monomial_arr)
         return result
 
-    def poisson_bracket(self, other: Tpsa, num_pairs: Literal['all'] | int = 'all') -> Tpsa:
-        """Return the Poisson bracket with ``other`` over canonical variable pairs."""
+    @overload
+    def poisson_bracket(
+        self,
+        other: Tpsa,
+        num_pairs: Literal['all'] | int = 'all',
+        *,
+        pair_factors: Sequence[float] | None = None,
+    ) -> Tpsa: ...
+
+    @overload
+    def poisson_bracket(
+        self,
+        other: Tpsa,
+        num_pairs: Literal['all'] | int = 'all',
+        *,
+        pair_factors: Sequence[float | complex],
+    ) -> Tpsa | ComplexTpsa: ...
+
+    def poisson_bracket(
+        self,
+        other: Tpsa,
+        num_pairs: Literal['all'] | int = 'all',
+        *,
+        pair_factors: Sequence[float | complex] | None = None,
+    ) -> Tpsa | ComplexTpsa:
+        """Return the Poisson bracket over the selected variable pairs.
+
+        ``pair_factors`` gives one constant, nonzero multiplier per selected
+        pair, in descriptor order. By default all factors are one. Non-real
+        factors promote the result to ComplexTpsa. Parameters are not paired.
+        """
         self._check_compatible(other)
 
         if num_pairs == 'all':
@@ -323,8 +353,34 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
                     f'0 < 2 * num_pairs <= {self.descriptor.num_vars}',
                 )
 
+        factors = None
+        if pair_factors is not None:
+            n = (c_num_vars or self.descriptor.num_vars) // 2
+            factors = normalise_pair_factors(pair_factors, n)
+            c_num_vars = 2 * n
+            if any(isinstance(factor, complex) for factor in factors):
+                from .complex_tpsa import ComplexTpsa
+
+                return ComplexTpsa.from_tpsa(self).poisson_bracket(
+                    ComplexTpsa.from_tpsa(other), num_pairs, pair_factors=factors
+                )
+            if not factors:
+                return self.descriptor.zero()
+            if any(factor != factors[0] for factor in factors[1:]):
+                # Avoid subtraction of large prefix brackets for mixed tensors.
+                result = self.descriptor.zero()
+                for i, factor in enumerate(factors):
+                    q, p = 2 * i + 1, 2 * i + 2
+                    result += factor.real * (
+                        self.derivative(q) * other.derivative(p)
+                        - self.derivative(p) * other.derivative(q)
+                    )
+                return result
+
         result = self.descriptor.zero()
         lib.mad_tpsa_poisbra(self._ptr, other._ptr, result._ptr, c_num_vars)
+        if factors is not None and factors[0] != 1:
+            return result * factors[0].real
         return result
 
     # --- arithmetic (fresh result on the same descriptor; scalars mix freely) --- #

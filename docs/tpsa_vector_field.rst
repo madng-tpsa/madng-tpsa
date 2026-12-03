@@ -38,6 +38,47 @@ returns the tuple of components; ``field.named_components`` is a read-only
 (``field[0]``) or ``field.q`` for access. The names do not establish canonical
 conjugacy.
 
+Constant pairwise Poisson tensors
+---------------------------------
+
+Scalar Poisson brackets, generator/field conversion, and scalar Lie map
+exponentials and logarithms accept the optional keyword ``pair_factors``.
+For a sequence ``(w1, w2, ...)``, the Poisson tensor is block diagonal with
+blocks ``wi * [[0, 1], [-1, 0]]``. Each factor is finite and nonzero; the
+omitted argument retains the native canonical convention. Complex factors
+promote real inputs as needed. Parameters are never paired. When a scalar
+bracket uses ``num_pairs``, supply one factor for each selected leading pair.
+For odd-dimensional descriptors the scalar bracket may leave the last
+variable unpaired; Hamiltonian field conversion still requires even dimension.
+
+In the Forest/MAD-NG convention ``h+ = q + i*p`` and ``h- = q - i*p``,
+so ``{h+, h-} = -2i``. Each phasor pair uses ``-2j``, whereas any real
+canonical pair retains a factor of ``1``. For instance, a mixed 56D
+transverse-phasor/coasting-longitudinal basis uses ``(-2j, -2j, 1)``.
+The scalar Hamiltonian is not multiplied by an additional overall factor.
+
+.. code-block:: python
+
+   from madng_tpsa import Descriptor, TpsaMap, TpsaVectorField
+
+   d = Descriptor(var_names=('hp', 'hm'), order=5)
+   hp, hm = d.vars()
+   factors = (-2j,)
+   f = 0.01 * (hp + hm)**3 / 24
+   assert hp.poisson_bracket(hm, pair_factors=factors).const_part == -2j
+   field = TpsaVectorField.from_generator(f, pair_factors=factors)
+   assert field.to_generator(pair_factors=factors).is_close(f)
+   m = TpsaMap(d).exp_poisson(f, pair_factors=factors)
+   assert m.log_poisson(pair_factors=factors).is_close(f)
+
+The native sign is ``F = -P grad(f)`` (equivalently ``F_i = {f, z_i}``).
+The Lie gradient and vector-field Lie bracket are coordinate operations and
+need no factors. The factors are not stored in a descriptor, field or map:
+pass them explicitly whenever converting between scalar Hamiltonians and
+fields or computing scalar Poisson brackets. Existing map symplecticity
+helpers continue to use the standard canonical matrix; they are not
+phasor-aware.
+
 Conversion and inspection
 -------------------------
 
