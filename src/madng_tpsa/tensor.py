@@ -1,0 +1,1552 @@
+"""Wrapper for multidimensional collections of TPSAs.
+
+The native MAD-NG library represents any map (of any rank) as an array of TPSA
+pointers rather than as a separate C object. This module provides a small
+Python container around such an array, and adds map operations as methods to it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from itertools import product
+from numbers import Integral
+from typing import (
+    TYPE_CHECKING,
+    Generic,
+    Literal,
+    SupportsComplex,
+    SupportsFloat,
+    SupportsIndex,
+    cast,
+    overload,
+)
+
+from ._typing import TpsaSeriesT
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
+    from typing import Any, Self
+
+    from ._typing import (
+        DerivativeGroup,
+        DerivativeSpec,
+        MapSeriesT,
+        Nested,
+        Scalar,
+        SubstitutionGroup,
+        TpsaSeries,
+    )
+    from .formatting import FormatStringStyle, FormatStyle, LatexExpression, PrintableTable
+    from .map import TpsaMap
+
+from math import prod
+from operator import index
+from string import ascii_letters
+from warnings import warn
+
+import numpy as np
+
+from ._cffi import ffi, lib
+from ._derivatives import resolve_derivative_orders
+from .complex_tpsa import ComplexTpsa
+from .descriptor import Descriptor
+from .formatting import _format_tensor, format_polynomial
+from .tpsa import Tpsa
+
+
+def _flatten_nested(components: Nested[TpsaSeries]) -> tuple[list[TpsaSeries], tuple[int, ...]]:
+    """Flatten nested TPSAs and infer a rectangular shape."""
+    if isinstance(components, (Tpsa, ComplexTpsa)):
+        return [components], ()
+    if isinstance(components, np.ndarray) and components.ndim == 0:
+        return _flatten_nested(components.item())
+
+    if not isinstance(components, (Sequence, np.ndarray)) or isinstance(
+        components, (str, bytes, bytearray)
+    ):
+        err_mess = 'Expected a TPSA or a sequence of TPSAs'
+        raise TypeError(err_mess)
+    if len(components) == 0:
+        err_mess = 'Empty dimensions are not supported'
+        raise ValueError(err_mess)
+
+    flat: list[TpsaSeries] = []
+    child_shape: tuple[int, ...] | None = None
+
+    for i, item in enumerate(components):
+        cc, shape = _flatten_nested(item)
+        if child_shape is None:
+            child_shape = shape
+        elif shape != child_shape:
+            err_mess = f'Ragged tensor at index {i}: expected {child_shape}, got {shape}'
+            raise ValueError(err_mess)
+        flat.extend(cc)
+
+    assert child_shape is not None
+    return flat, (len(components), *child_shape)
+
+
+def _align_descriptors(
+    left: Tpsa | ComplexTpsa | TpsaTensor,
+    right: Tpsa | ComplexTpsa | TpsaTensor,
+    *,
+    extend_left: bool = False,
+    extend_right: bool = False,
+    allow_var_reordering: bool = False,
+):
+    """Reconcile descriptors and promote both operands to complex if needed.
+
+    Promotion must be applied to the converted operands that are
+    actually returned.
+    """
+    from .vector import TpsaVector
+
+    if not isinstance(left, (TpsaTensor, Tpsa, ComplexTpsa)) or not isinstance(
+        right, (TpsaTensor, Tpsa, ComplexTpsa)
+    ):
+        return left, right, False
+    # Elementwise arithmetic requires identical variable order. Composition
+    # can match equivalent sets of input variables by descriptor label.
+    left_vars = left.descriptor.var_names
+    right_vars = right.descriptor.var_names
+    if allow_var_reordering:
+        compatible = set(left_vars) == set(right_vars)
+    else:
+        compatible = left_vars == right_vars
+    if not compatible:
+        err_mess = 'Incompatible descriptor variables or variable order'
+        raise ValueError(err_mess)
+
+    common = left.descriptor.union(right.descriptor)
+    if extend_left and isinstance(left, TpsaVector):
+        res_left = left.extend_descriptor(common) if common is not left.descriptor else left
+    else:
+        res_left = left.change_descriptor(common) if common is not left.descriptor else left
+    if extend_right and isinstance(right, TpsaVector):
+        res_right = right.extend_descriptor(common) if common is not right.descriptor else right
+    else:
+        res_right = right.change_descriptor(common) if common is not right.descriptor else right
+
+    complex_needed = (
+        isinstance(res_left, ComplexTpsa)
+        or isinstance(res_right, ComplexTpsa)
+        or (isinstance(res_left, TpsaTensor) and res_left.is_complex)
+        or (isinstance(res_right, TpsaTensor) and res_right.is_complex)
+    )
+    if complex_needed:
+        if isinstance(res_left, Tpsa):
+            res_left = ComplexTpsa.from_tpsa(res_left)
+        elif isinstance(res_left, TpsaTensor) and not res_left.is_complex:
+            res_left = res_left.to_complex()
+        if isinstance(res_right, Tpsa):
+            res_right = ComplexTpsa.from_tpsa(res_right)
+        elif isinstance(res_right, TpsaTensor) and not res_right.is_complex:
+            res_right = res_right.to_complex()
+
+    return res_left, res_right, complex_needed
+
+
+def _c_strides(shape: Sequence[int]) -> tuple[int, ...]:
+    strides = [1] * len(shape)
+    for axis in range(len(shape) - 2, -1, -1):
+        strides[axis] = strides[axis + 1] * shape[axis + 1]
+    return tuple(strides)
+
+
+class _TensorStorage(Generic[TpsaSeriesT]):
+    """Shared TPSA references, native pointers, and replacement version."""
+
+    __slots__ = ('components', 'pointers', 'version')
+
+    def __init__(self, components: list[TpsaSeriesT]) -> None:
+        self.components = components
+        self.pointers = ffi.new('void*[]', [value.ptr for value in components])
+        self.version = 0
+
+    def replace(self, indices: Sequence[int], components: Sequence[TpsaSeriesT]) -> None:
+        for i, value in zip(indices, components, strict=True):
+            self.components[i] = value
+            self.pointers[i] = value.ptr
+        self.version += 1
+
+
+class TpsaTensor(Generic[TpsaSeriesT]):
+    """Multidimensional collection of TPSA components.
+
+    TpsaTensor supports NumPy-style indexing, slicing, and transposition.
+    Tensor operations include elementwise arithmetic, matrix multiplication,
+    general contractions, and polynomial-map composition.
+
+    Notes
+    -----
+    Two distinct levels of sharing are possible: tensor storage (the slots
+    holding TPSA references), and the mutable scalar TPSAs held in those slots.
+
+    Construction and component assignment retain references to supplied TPSAs
+    without copying coefficients. Repeated inputs can therefore refer to the
+    same scalar object. Mixed real/complex construction allocates promoted
+    copies of the real inputs but retains the existing complex objects.
+
+    Basic non-scalar indexing and transposition share tensor storage; replacing
+    a component through such a view also replaces it in the parent. Advanced
+    non-scalar indexing allocates new slots but retains the selected scalar
+    references. Full integer indexing, iteration of rank-one tensors, ``flat`` and
+    ``to_nparray()`` expose the actual mutable TPSAs, not independent copies.
+
+    Tensor-level coefficient setters (``const_part`` and, on vectors,
+    ``set_coefficient()``) copy the affected scalar TPSAs before replacing the
+    slots. They do not mutate external scalar aliases or unrelated slots, even
+    if the same scalar was supplied more than once. Basic views still update
+    their parent; advanced-indexed tensors do not. References obtained before
+    replacement keep referring to the old scalar objects.
+
+    Direct scalar mutation, e.g. ``tensor[0].const_part = 1`` for a rank-one
+    tensor, deliberately bypasses this protection and affects every reference
+    to that scalar. Use ``copy()`` for independent coefficients and storage.
+    Python's ``copy.copy()`` and ``copy.deepcopy()`` also make independent
+    polynomial copies; the descriptor is shared, not duplicated.
+    """
+
+    __slots__ = (
+        '_storage',
+        '_shape',
+        '_strides',
+        '_offset',
+        '_descriptor',
+        '_is_complex',
+        '_pointer_cache',
+        '_pointer_cache_version',
+    )
+    __array_priority__ = 1000
+    _storage: _TensorStorage[TpsaSeriesT]
+    _shape: tuple[int, ...]
+    _strides: tuple[int, ...]
+    _offset: int
+    _descriptor: Descriptor
+    _is_complex: bool
+    _pointer_cache: ffi.CData | None
+    _pointer_cache_version: int
+
+    @property
+    def _flat(self) -> list[TpsaSeriesT]:
+        """Backing component list (not the logical view)."""
+        return self._storage.components
+
+    @property
+    def _pointer_array(self) -> ffi.CData:
+        """Backing pointer array (the full allocation)."""
+        return self._storage.pointers
+
+    # ===================================
+    # === Construction and Access API ===
+    # ===================================
+
+    def __init__(
+        self, components: Nested[TpsaSeriesT], *, shape: Sequence[int] | None = None
+    ) -> None:
+        """Create a multidimensional tensor of TPSA components.
+
+        A TpsaTensor stores a rectangular collection of TPSA series with an
+        arbitrary number of dimensions. Components can be supplied as a flat
+        sequence with an explicit shape, or as a nested sequence from which
+        the shape is inferred.
+
+        All components must share the same Descriptor. If any component is a
+        ComplexTpsa, all real components are automatically promoted to complex.
+        The tensor retains the original scalar references except for promoted
+        real inputs. Use ``copy()`` if independent coefficients are required.
+
+        Parameters
+        ----------
+        components : nested sequence of Tpsa or ComplexTpsa
+            Components of the tensor, provided as a sequence of TPSA series.
+            Nested sequences must be rectangular, with consistent dimensions
+            at every level.
+
+            Components are stored in row-major (C-style) order. Numerical
+            scalars are not accepted; each component must be a TPSA series.
+
+        shape : sequence of int, optional
+            Shape of the tensor, specified as a tuple or sequence of positive
+            integers. If omitted, the shape is inferred from the nesting of
+            `components`.
+
+            An explicit shape allows a flat sequence of components to be
+            interpreted as a multidimensional tensor. The product of the
+            dimensions must equal the number of supplied components.
+
+        Examples
+        --------
+        Create a one-dimensional tensor:
+
+        >>> d = Descriptor(var_names=('x', 'px'), order=4)
+        >>> x, px = d.vars()
+        >>> a, b, c, e = x, px, x + px, x * px
+        >>> tensor = TpsaTensor([a, b, c, e])
+        >>> tensor.shape
+        (4,)
+
+        Create a two-dimensional tensor from a flat sequence:
+
+        >>> tensor = TpsaTensor([a, b, c, e], shape=(2, 2))
+        >>> tensor.shape
+        (2, 2)
+
+        Alternatively, use a nested sequence:
+
+        >>> tensor = TpsaTensor([[a, b], [c, e]])
+        >>> tensor.shape
+        (2, 2)
+
+        NumPy object arrays are also accepted:
+
+        >>> tensor = TpsaTensor(
+        ...     np.array([[a, b], [c, e]], dtype=object)
+        ... )
+
+        The nesting determines the number of dimensions:
+
+        >>> tensor = TpsaTensor([[[a, b], [c, e]]])
+        >>> tensor.shape
+        (1, 2, 2)
+
+        Mixed real and complex components are promoted to complex:
+
+        >>> tensor = TpsaTensor([x, 1j * px])
+        >>> tensor.is_complex
+        True
+        """
+        # Infer the shape from the shape of components, if present
+        data, inferred_shape = _flatten_nested(components)
+        dims = inferred_shape if shape is None else tuple(shape)
+
+        if not dims or any(
+            isinstance(n, (bool, np.bool_)) or not isinstance(n, int) or n < 1 for n in dims
+        ):
+            err_mess = "Attribute 'shape' must contain positive integer dimensions"
+            raise ValueError(err_mess)
+        if shape is not None and inferred_shape not in (dims, (prod(dims),)):
+            err_mess = f'Input shape {inferred_shape} incompatible with {dims}'
+            raise ValueError(err_mess)
+
+        if len(data) != prod(dims):
+            err_mess = f'Shape {dims} requires {prod(dims)} TPSAs; got {len(data)}'
+            raise ValueError(err_mess)
+        if any(not isinstance(v, (Tpsa, ComplexTpsa)) for v in data):
+            err_mess = 'All entries must be TPSAs'
+            raise TypeError(err_mess)
+
+        descriptor = data[0].descriptor
+        if any(v.descriptor is not descriptor for v in data[1:]):
+            err_mess = 'All entries must share the same Descriptor'
+            raise ValueError(err_mess)
+
+        strides = [1] * len(dims)
+        for axis in range(len(dims) - 2, -1, -1):
+            strides[axis] = strides[axis + 1] * dims[axis + 1]
+
+        if any(isinstance(tpsa, ComplexTpsa) for tpsa in data):
+            data = [
+                tpsa if isinstance(tpsa, ComplexTpsa) else ComplexTpsa.from_tpsa(tpsa)
+                for tpsa in data
+            ]
+            self._is_complex = True
+        else:
+            self._is_complex = False
+
+        # The constructor promotes mixed inputs to one homogeneous TPSA type.
+        self._storage = _TensorStorage(cast('list[TpsaSeriesT]', data))
+        self._shape = dims
+        self._strides = tuple(strides)
+        self._offset = 0
+        self._descriptor = descriptor
+        self._pointer_cache = None
+        self._pointer_cache_version = -1
+
+    def _new_like(self, components: Sequence[TpsaSeriesT]) -> Self:
+        """Create a new tensor with the same structure."""
+        return type(self)(components, shape=self.shape)
+
+    @classmethod
+    def _parse_dict(
+        cls, dct: dict[str, Any]
+    ) -> tuple[Descriptor, tuple[int], Sequence[TpsaSeries]]:
+        """Parse and validate a tensor dictionary without consuming it."""
+        # Only the top-level keys are popped; nested parsers are read-only.
+        dct = dct.copy()
+        class_name = dct.pop('__class__', None)
+        if cls.__name__ != class_name:
+            err_mess = f'Wrong dict: expected class {cls.__name__}, got {class_name}'
+            raise ValueError(err_mess)
+        desc_dct = dct.pop('descriptor', None)
+        if desc_dct is None:
+            err_mess = 'Descriptor is missing in the dictionary'
+            raise ValueError(err_mess)
+        descriptor = Descriptor.from_dict(desc_dct)
+        shape = dct.pop('shape')
+        if shape is None:
+            err_mess = 'Shape is missing in the dictionary'
+            raise ValueError(err_mess)
+        shape = tuple(shape)
+        flat = dct.pop('flat', None)
+        if flat is None:
+            err_mess = 'Flat list is missing in the dictionary'
+            raise ValueError(err_mess)
+        if prod(shape) != len(flat):
+            err_mess = f'Incompatible size in dictionary! Expected {prod(shape)}, got {len(flat)}.'
+            raise ValueError(err_mess)
+        tpsa_flat = []
+        for tpsa_dct in flat:
+            this_cls = tpsa_dct.get('__class__', None)
+            if this_cls is None:
+                err_mess = "Missing '__class__' key in TPSA dict."
+                raise ValueError(err_mess)
+            if this_cls == 'ComplexTpsa':
+                tpsa_flat.append(ComplexTpsa.from_dict(tpsa_dct, descriptor=descriptor))
+            elif this_cls == 'Tpsa':
+                tpsa_flat.append(Tpsa.from_dict(tpsa_dct, descriptor=descriptor))
+            else:
+                err_mess = f'Unsupported class {this_cls} in TPSA dict.'
+                raise ValueError(err_mess)
+        if dct:
+            err_mess = f'Unexpected entries in dictionary: {dct.keys()}.'
+            raise ValueError(err_mess)
+        return descriptor, shape, tpsa_flat
+
+    @classmethod
+    def from_dict(cls, dct: dict[str, Any]) -> Self:
+        """Restore independent coefficients without modifying the input dictionary."""
+        _, shape, tpsa_flat = cls._parse_dict(dct)
+        return cls(tpsa_flat, shape=shape)
+
+    def to_dict(self, tol: float = 1e-14) -> dict[str, Any]:
+        """Return a dictionary representation of a TpsaTensor."""
+        dct = {
+            '__class__': type(self).__name__,
+            'descriptor': self.descriptor.to_dict(),
+            'shape': self.shape,
+        }
+        flat = []
+        # Only store the TPSAs from the partial view
+        for tpsa in self.flat:
+            tpsa_dct = tpsa.to_dict(tol=tol, store_descriptor=False)
+            flat.append(tpsa_dct)
+        dct['flat'] = flat
+        return dct
+
+    def copy(self) -> Self:
+        """Return independent storage and an independent TPSA for each slot.
+
+        Copy only the logical components of this tensor or view, in row-major
+        order. Repeated references become separate copies. The descriptor is
+        shared and the concrete built-in container type is preserved.
+        """
+        return self._new_like([tpsa.copy() for tpsa in self.flat])
+
+    def __copy__(self) -> Self:
+        """Use the safe polynomial-copy semantics of ``copy()``."""
+        return self.copy()
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        """Copy polynomial values, retaining the common descriptor.
+
+        As with ``copy()``, each slot gets its own TPSA. Internal scalar alias
+        relationships are deliberately not reproduced.
+        """
+        result = self.copy()
+        memo[id(self)] = result
+        return result
+
+    def change_descriptor(
+        self,
+        descriptor: Descriptor,
+        *,
+        var_name_map: Mapping[str, str] | None = None,
+        param_name_map: Mapping[str, str] | None = None,
+        truncate: bool = False,
+        truncation_order: int | None = None,
+    ) -> Self:
+        """Convert the TpsaTensor to a new descriptor."""
+        return self._new_like(
+            [
+                tpsa.change_descriptor(
+                    descriptor,
+                    var_name_map=var_name_map,
+                    param_name_map=param_name_map,
+                    truncate=truncate,
+                    truncation_order=truncation_order,
+                )
+                for tpsa in self.flat
+            ]
+        )
+
+    def _storage_indices(self) -> list[int]:
+        """Map logical C-order indices to backing storage, including negative strides."""
+        return [
+            self._offset + sum(i * stride for i, stride in zip(idx, self._strides, strict=True))
+            for idx in product(*(range(n) for n in self._shape))
+        ]
+
+    @staticmethod
+    def _is_advanced_index(key: object) -> bool:
+        """Return whether the key contains an advanced index."""
+        items = key if isinstance(key, tuple) else (key,)
+        return any(isinstance(item, (list, tuple, range, np.ndarray)) for item in items)
+
+    def _basic_index(self, key: object) -> tuple[int, tuple[int, ...], tuple[int, ...]]:
+        """Parse NumPy-style basic indexing, returning offset/shape/strides."""
+        if isinstance(key, tuple) and not key:
+            error_message = 'Empty index tuple is not supported'
+            raise IndexError(error_message)
+        items = list(key if isinstance(key, tuple) else (key,))
+        if sum(item is Ellipsis for item in items) > 1:
+            error_message = 'Only one ellipsis is allowed'
+            raise IndexError(error_message)
+        used = sum(item is not Ellipsis and item is not None for item in items)
+        if used > self.rank:
+            error_message = 'Too many indices'
+            raise IndexError(error_message)
+        pos = next((i for i, item in enumerate(items) if item is Ellipsis), None)
+        if pos is not None:
+            items[pos : pos + 1] = [slice(None)] * (self.rank - used)
+        else:
+            items += [slice(None)] * (self.rank - used)
+
+        shape: list[int] = []
+        strides: list[int] = []
+        offset = self._offset
+        axis = 0
+        for item in items:
+            if item is None:
+                shape.append(1)
+                strides.append(0)
+                continue
+            dim = self.shape[axis]
+            stride = self._strides[axis]
+            axis += 1
+            if isinstance(item, slice):
+                start, stop, step = item.indices(dim)
+                count = len(range(start, stop, step))
+                if count == 0:
+                    error_message = 'Empty TPSA tensor views are not supported'
+                    raise IndexError(error_message)
+                offset += start * stride
+                shape.append(count)
+                strides.append(step * stride)
+            else:
+                if isinstance(item, (bool, np.bool_)):
+                    error_message = 'Boolean indices are not supported'
+                    raise TypeError(error_message)
+                if not isinstance(item, SupportsIndex):
+                    error_message = 'Tensor indices must be integers, slices, or ellipsis'
+                    raise TypeError(error_message)
+                idx = index(item)
+                if not -dim <= idx < dim:
+                    error_message = f'Index {idx} out of bounds for axis {axis - 1}'
+                    raise IndexError(error_message)
+                offset += (idx % dim) * stride
+        return offset, tuple(shape), tuple(strides)
+
+    def _advanced_index(self, key: object) -> np.ndarray:
+        """Return backing-storage indices for NumPy-style advanced indexing."""
+        offsets = None
+        for axis, (dim, stride) in enumerate(zip(self.shape, self._strides, strict=True)):
+            shape = (1,) * axis + (dim,) + (1,) * (self.rank - axis - 1)
+            coordinates = np.arange(dim, dtype=np.intp).reshape(shape)
+            coordinates = np.broadcast_to(coordinates, self.shape)
+            selected = coordinates[cast('Any', key)]
+            contribution = selected * stride
+            offsets = contribution if offsets is None else offsets + contribution
+        result = np.asarray(offsets, dtype=np.intp) + self._offset
+        if result.size == 0:
+            error_message = 'Empty TPSA tensors are not supported'
+            raise IndexError(error_message)
+        return result
+
+    def _view(
+        self, offset: int, shape: tuple[int, ...], strides: tuple[int, ...]
+    ) -> TpsaTensor[TpsaSeriesT]:
+        """Return a shared-storage tensor view, never a partial TpsaMap."""
+        view = object.__new__(TpsaTensor)
+        view._storage = self._storage
+        view._shape = shape
+        view._strides = strides
+        view._offset = offset
+        view._descriptor = self._descriptor
+        view._is_complex = self._is_complex
+        view._pointer_cache = None
+        view._pointer_cache_version = -1
+        return view
+
+    def __getitem__(self, key: object) -> TpsaSeriesT | TpsaTensor[TpsaSeriesT]:
+        """Select components without copying polynomial coefficients.
+
+        A scalar result is the actual stored TPSA. Basic non-scalar indexing
+        shares storage; advanced non-scalar indexing creates independent
+        storage but retains scalar references, including repeated indices.
+        Direct scalar mutations are visible through all aliases. Use
+        ``copy()`` on the result for coefficient independence.
+        """
+        if self._is_advanced_index(key):
+            indices = self._advanced_index(key)
+            if indices.ndim == 0:
+                return self._flat[int(indices.item())]
+            components = [self._flat[int(i)] for i in indices.flat]
+            return TpsaTensor(components, shape=indices.shape)
+        offset, shape, strides = self._basic_index(key)
+        if not shape:
+            return self._flat[offset]
+        return self._view(offset, shape, strides)
+
+    def __setitem__(self, key: object, value: TpsaSeriesT | TpsaTensor[TpsaSeriesT]) -> None:
+        """Replace selected references, including advanced-indexing selections.
+
+        No coefficients are copied or modified. Basic views observe the slot
+        replacements. The RHS retains its references, so later direct scalar
+        mutation may affect both operands. Overlapping selections are safe:
+        RHS references are collected before replacing any target slots.
+        """
+        if self._is_advanced_index(key):
+            selected = self._advanced_index(key)
+            shape = selected.shape
+            indices = [int(i) for i in selected.flat]
+        else:
+            offset, shape, strides = self._basic_index(key)
+            indices = self._view(offset, shape, strides)._storage_indices() if shape else [offset]
+        if not shape:
+            if not isinstance(value, (Tpsa, ComplexTpsa)):
+                error_message = 'Expected a TPSA'
+                raise TypeError(error_message)
+            replacements = (value,)
+        else:
+            if not isinstance(value, TpsaTensor):
+                error_message = 'Expected a TpsaTensor'
+                raise TypeError(error_message)
+            if value.shape != shape:
+                error_message = f'Expected shape {shape}, got {value.shape}'
+                raise ValueError(error_message)
+            # Materialise before writing, to handle overlapping selections.
+            replacements = tuple(value.flat)
+        if any(t.descriptor is not self.descriptor for t in replacements):
+            error_message = 'Descriptors must be identical'
+            raise ValueError(error_message)
+        if any(isinstance(t, ComplexTpsa) != self.is_complex for t in replacements):
+            error_message = 'Cannot mix real and complex TPSAs'
+            raise TypeError(error_message)
+        self._storage.replace(indices, replacements)
+
+    def __len__(self) -> int:
+        """Return the size of the first dimension of the tensor."""
+        return self._shape[0]
+
+    def __iter__(self) -> Iterator[TpsaSeriesT | TpsaTensor[TpsaSeriesT]]:
+        """Return an iterator over the first dimension of the tensor."""
+        return (self[i] for i in range(len(self)))
+
+    def __contains__(self, tpsa: TpsaSeries) -> bool:
+        """Test object identity among components, *not* polynomial equality."""
+        return any(t is tpsa for t in self.flat)
+
+    def _format_component_names(self) -> tuple[str, ...] | None:
+        """Return output names for named vectors, or None for indexed tensors."""
+        return None
+
+    @overload
+    def format(
+        self,
+        style: FormatStringStyle = 'unicode',
+        *,
+        max_tpsa: int | None = None,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> str: ...
+
+    @overload
+    def format(
+        self,
+        style: Literal['table'],
+        *,
+        max_tpsa: int | None = None,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> PrintableTable: ...
+
+    @overload
+    def format(
+        self,
+        style: Literal['math'],
+        *,
+        max_tpsa: int | None = None,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> LatexExpression: ...
+
+    @overload
+    def format(
+        self,
+        style: FormatStyle,
+        *,
+        max_tpsa: int | None = None,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> str | PrintableTable: ...
+
+    def format(
+        self,
+        style: FormatStyle = 'unicode',
+        *,
+        max_tpsa: int | None = None,
+        max_terms: int | None = None,
+        tol: float | None = None,
+    ) -> str | PrintableTable:
+        """Format the tensor as text, a Rich table, or LaTeX mathematics."""
+        return _format_tensor(
+            self.flat,
+            self.shape,
+            self.descriptor.var_names + self.descriptor.param_names,
+            names=self._format_component_names(),
+            style=style,
+            max_tpsa=max_tpsa,
+            max_terms=max_terms,
+            tol=tol,
+        )
+
+    def __repr__(self) -> str:
+        """Return a compact, human-readable tensor representation."""
+        name = type(self).__name__
+        components = [format_polynomial(tpsa, max_terms=3, tol=1e-16) for tpsa in self.flat[:3]]
+        if self.size > 3:
+            components.append('...')
+        formatted = ', '.join(components)
+        return f'{name}(shape={self.shape}, size={self.size}, components=[{formatted}])'
+
+    def norm(self) -> float:
+        """Return the native vector norm (sum of component coefficient norms)."""
+        if self.is_complex:
+            return float(lib.mad_ctpsa_mnrm(self.size, self.pointer_array))
+        return float(lib.mad_tpsa_mnrm(self.size, self.pointer_array))
+
+    def is_close(self, other: TpsaTensor, *, atol: float = 1e-12, rtol: float = 1e-10) -> bool:
+        """Compare corresponding coefficients of tensors on the same descriptor."""
+        return (
+            isinstance(other, TpsaTensor)
+            and self.shape == other.shape
+            and self.descriptor is other.descriptor
+            and all(
+                a.is_close(b, atol=atol, rtol=rtol)
+                for a, b in zip(self.flat, other.flat, strict=True)
+            )
+        )
+
+    # ==================
+    # === Attributes ===
+    # ==================
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """Return the shape of the tensor as a tuple of dimensions."""
+        return self._shape
+
+    @property
+    def rank(self) -> int:
+        """Return the number of dimensions of the tensor."""
+        return len(self._shape)
+
+    @property
+    def size(self) -> int:
+        """Return the total number of TPSAs in the tensor."""
+        return prod(self._shape)
+
+    @property
+    def flat(self) -> tuple[TpsaSeriesT, ...]:
+        """Return a tuple of current scalar references in logical C order.
+
+        The tuple is a snapshot of the references, not a live slot view or a
+        polynomial copy. Its TPSAs are mutable and may be shared. Replacing
+        tensor slots later does not update a previously obtained tuple.
+        """
+        return tuple(self._flat[i] for i in self._storage_indices())
+
+    @property
+    def T(self) -> TpsaTensor[TpsaSeriesT]:  # noqa: N802
+        """Transpose view (all axes reversed, like NumPy's ``.T``)."""
+        return self.transpose()
+
+    @property
+    def pointer_array(self) -> ffi.CData:
+        """Return a borrowed CFFI array of native pointers in logical view order.
+
+        Full C-contiguous owners share the backing array. For all other views,
+        construct and cache a packed array of TPSA pointers. No TPSAs are copied.
+        The cache is invalidated after a replacement through any sibling view.
+
+        The pointer array does not own the scalar allocations. Keep the tensor
+        alive for the native call; do not retain the array across component
+        replacement (including coefficient setters), or write/free its entries.
+        A backing array may be updated in place; an old packed array may
+        contain dangling pointers. Reacquire this property before each call.
+        Native writes to scalar coefficients bypass tensor-level protection.
+        """
+        if (
+            self._offset == 0
+            and self.size == len(self._storage.components)
+            and self._strides == _c_strides(self.shape)
+        ):
+            return self._storage.pointers
+        if self._pointer_cache is None or self._pointer_cache_version != self._storage.version:
+            self._pointer_cache = ffi.new('void*[]', [t.ptr for t in self.flat])
+            self._pointer_cache_version = self._storage.version
+        return self._pointer_cache
+
+    @property
+    def descriptor(self):
+        """Return the descriptor associated with the tensor."""
+        return self._descriptor
+
+    @property
+    def num_vars(self) -> int:
+        """Return the number of descriptor variables."""
+        return self.descriptor.num_vars
+
+    @property
+    def num_params(self) -> int:
+        """Return the number of descriptor parameters."""
+        return self.descriptor.num_params
+
+    @property
+    def degree(self) -> int:
+        """Return the maximum degree of the tensor's polynomials."""
+        return max(tpsa.degree for tpsa in self.flat)
+
+    @property
+    def truncation_order(self) -> int:
+        """Return the truncation order of the tensor."""
+        orders = {tpsa.truncation_order for tpsa in self.flat}
+        if len(orders) != 1:
+            err_mess = (
+                'Tensor components have different truncation orders. '
+                "Use 'truncation_orders' instead."
+            )
+            raise ValueError(err_mess)
+        return orders.pop()
+
+    @property
+    def truncation_orders(self) -> np.ndarray:
+        """Return the truncation orders per TPSA in the tensor."""
+        return np.asarray([tpsa.truncation_order for tpsa in self.flat]).reshape(self.shape)
+
+    @property
+    def const_part(self) -> np.ndarray:
+        """Return an independent numerical array of constant coefficients.
+
+        Assign a scalar or a matching-shape array to update the tensor. The
+        setter copies each selected TPSA, sets its constant coefficient and
+        replaces the corresponding storage slot. External scalar references
+        and unrelated slots remain unchanged. Basic views update their parent;
+        advanced-indexed tensors have independent slots. Mutating the returned
+        NumPy array alone does not update the tensor.
+        """
+        dtype = complex if self.is_complex else float
+        return np.asarray([tpsa.const_part for tpsa in self.flat], dtype=dtype).reshape(self.shape)
+
+    @const_part.setter
+    def const_part(self, value: Scalar | Sequence[Scalar]) -> None:
+        """Set constants by copying affected TPSAs and replacing storage slots."""
+        values = np.asarray(value)
+        if values.ndim == 0:
+            values = np.full(self.shape, values.item())
+        elif values.shape != self.shape:
+            err_mess = f'Expected shape {self.shape}, got {values.shape}'
+            raise ValueError(err_mess)
+        scalars = tuple(values.flat)
+        if not self.is_complex:
+            if any(complex(vv).imag != 0 for vv in scalars):
+                err_mess = (
+                    'Assigning complex coefficients to a real TpsaTensor. Please '
+                    'promote the tensor to complex first.'
+                )
+                raise ValueError(err_mess)
+            scalars = tuple(float(complex(v).real) for v in scalars)
+        # Do not replace in place, but explicit copy-on-write
+        indices = []
+        replacements = []
+        for idx, scalar in zip(self._storage_indices(), scalars, strict=True):
+            tpsa = self._flat[idx]
+            replacement = tpsa.copy()
+            replacement.const_part = scalar
+            indices.append(idx)
+            replacements.append(replacement)
+        self._storage.replace(indices, replacements)
+
+    @property
+    def is_complex(self) -> bool:
+        """Return whether the tensor contains complex TPSAs."""
+        return self._is_complex
+
+    # =======================
+    # === TPSA Operations ===
+    # =======================
+
+    def to_complex(self) -> TpsaTensor[ComplexTpsa]:
+        """Return a tensor where each TPSA is cast as complex."""
+        components: list[ComplexTpsa] = []
+
+        for tpsa in self.flat:
+            if isinstance(tpsa, ComplexTpsa):
+                components.append(tpsa.copy())
+            elif isinstance(tpsa, Tpsa):
+                components.append(ComplexTpsa.from_tpsa(tpsa))
+            else:
+                err_mess = f'Unsupported TPSA type: {type(tpsa).__name__}'
+                raise TypeError(err_mess)
+
+        # _new_like preserves the container subclass, but the
+        # component type changes from TpsaSeriesT to ComplexTpsa.
+        return cast(
+            'TpsaTensor[ComplexTpsa]',
+            self._new_like(cast('Sequence[TpsaSeriesT]', components)),
+        )
+
+    def homogeneous(self, degree: int, *, wrt: str | tuple[str, ...] = 'all') -> Self:
+        """Select combined, grouped, or named-argument degree componentwise."""
+        return self._new_like([tpsa.homogeneous(degree, wrt=wrt) for tpsa in self.flat])
+
+    def truncate(self, degree: int) -> TpsaTensor[TpsaSeriesT]:
+        """Return a tensor where all TPSAs are truncated through `degree`."""
+        return self._new_like([tpsa.truncate(degree) for tpsa in self.flat])
+
+    def clear_order(self, degree: int) -> TpsaTensor[TpsaSeriesT]:
+        """Return a tensor where all TPSAs have order `degree` removed."""
+        return self._new_like([tpsa.clear_order(degree) for tpsa in self.flat])
+
+    def partial_derivative(self, *wrt: DerivativeSpec, orders: Sequence[int] | None = None) -> Self:
+        """Differentiate every component along the specified directions.
+
+        Each positional argument is a name, 1-based index, unit first-order
+        (Complex)Tpsa, or ``(direction, multiplicity)`` pair. Use ``orders=``
+        for an explicit full exponent vector.
+        """
+        parsed = resolve_derivative_orders(self.descriptor, *wrt, orders=orders)
+        result: list[Tpsa | ComplexTpsa] = []
+        for component in self.flat:
+            if not isinstance(component, (Tpsa, ComplexTpsa)):
+                err_mess = 'Tensor contains an unsupported TPSA component'
+                raise TypeError(err_mess)
+            result.append(component._derivative_from_orders(parsed))
+        return self._new_like(cast('Sequence[TpsaSeriesT]', result))
+
+    def derivative_tensor(
+        self,
+        order: int,
+        *,
+        wrt: DerivativeGroup = 'vars',
+        max_components: int | None = 1_000_000,
+    ) -> TpsaTensor[TpsaSeriesT]:
+        """Append ``order`` derivative axes to the existing tensor shape.
+
+        Each new axis enumerates selected descriptor directions: variables
+        first (when ``wrt='vars'`` or ``wrt='all'``), then parameters
+        (when ``wrt='params'`` or ``wrt='all'``). Every component
+        contains the corresponding repeated/mixed partial derivative, still
+        represented as a TPSA.
+
+        A tensor of shape ``(a, b)`` differentiated twice with respect to
+        ``n`` selected directions has shape ``(a, b, n, n)``.
+        """
+        if isinstance(order, bool) or not isinstance(order, Integral) or order < 1:
+            err_mess = 'Derivative order must be a positive integer'
+            raise ValueError(err_mess)
+        if wrt not in ['vars', 'params', 'all']:
+            err_mess = (
+                "Derivative direction argument 'wrt' has to be one of ['vars', 'params', 'all']."
+            )
+            raise TypeError(err_mess)
+        to_variables = wrt == 'vars' or wrt == 'all'
+        to_parameters = wrt == 'params' or wrt == 'all'
+
+        indices = (tuple(range(self.num_vars)) if to_variables else ()) + (
+            tuple(range(self.num_vars, self.num_vars + self.num_params)) if to_parameters else ()
+        )
+        if not indices:
+            err_mess = 'Select at least one existing variable or parameter'
+            raise ValueError(err_mess)
+        if len(indices) != (self.num_vars if to_variables else 0) + (
+            self.num_params if to_parameters else 0
+        ):
+            err_mess = 'Selected derivative directions do not match descriptor lengths'
+            raise ValueError(err_mess)
+
+        # The output contains `size * n**order` independently allocated TPSAs.
+        # Caching native differentiation does not reduce output storage.
+        if max_components is not None:
+            if isinstance(max_components, bool) or not isinstance(max_components, Integral):
+                err_mess = 'max_components must be a positive integer or None'
+                raise TypeError(err_mess)
+            if max_components <= 0:
+                err_mess = 'max_components must be positive'
+                raise ValueError(err_mess)
+            component_count = self.size * len(indices) ** int(order)
+            if component_count > max_components:
+                err_mess = (
+                    f'Derivative tensor requires {component_count} TPSA components, '
+                    f'exceeding the limit {max_components}. Use partial_derivative() '
+                    'or explicitly raise max_components if enough memory is available.'
+                )
+                raise ValueError(err_mess)
+
+        # The original tensor axes are outermost; derivative axes are appended
+        # in lexicographic row-major order, so every mixed partial is present.
+        result: list[Tpsa | ComplexTpsa] = []
+        for component in self.flat:
+            if not isinstance(component, (Tpsa, ComplexTpsa)):
+                err_mess = 'Tensor contains an unsupported TPSA component'
+                raise TypeError(err_mess)
+            # Symmetric derivative axes contain permutation-equivalent mixed
+            # partials. Differentiate each multi-index only once per component.
+            # Duplicate results must still be copied because TPSAs are mutable.
+            cache: dict[tuple[int, ...], Tpsa | ComplexTpsa] = {}
+            for positions in product(indices, repeat=int(order)):
+                powers = [0] * self.descriptor.monomial_length
+                for j in positions:
+                    powers[j] += 1
+                key = tuple(powers)
+                cached = cache.get(key)
+                if cached is not None:
+                    result.append(cached.copy())
+                    continue
+                if self.descriptor.is_valid_monomial(key):
+                    derivative = component._derivative_from_orders(key)
+                elif isinstance(component, ComplexTpsa):
+                    derivative = self.descriptor.complex_zero(order=component.truncation_order)
+                else:
+                    derivative = self.descriptor.zero(order=component.truncation_order)
+                cache[key] = derivative
+                result.append(derivative)
+
+        shape = self.shape + (len(indices),) * int(order)
+        return cast('TpsaTensor[TpsaSeriesT]', TpsaTensor(result, shape=shape))
+
+    def evaluate(
+        self,
+        var_values: Sequence[Scalar] | np.ndarray,
+        param_values: Sequence[Scalar] | np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Evaluate the map at numerical values."""
+        parameter_values: tuple[Scalar, ...] = (
+            (0.0,) * self.num_params if param_values is None else tuple(param_values)
+        )
+        if len(parameter_values) != self.num_params:
+            err_mess = f'Expected {self.num_params} parameter values, got {len(parameter_values)}'
+            raise ValueError(err_mess)
+        if len(var_values) != self.num_vars:
+            err_mess = f'Expected {self.num_vars} variable values, got {len(var_values)}'
+            raise ValueError(err_mess)
+
+        point = (*var_values, *parameter_values)
+        if not self.is_complex and any(complex(vv).imag != 0 for vv in point):
+            self = self.to_complex()
+            warn_mess = (
+                'Assigning complex values to a real TpsaTensor. '
+                'Used a temporary complex tensor for evaluation.'
+            )
+            warn(warn_mess, UserWarning, stacklevel=2)
+
+        if self.is_complex:
+            in_array = ffi.new('double _Complex[]', [complex(value) for value in point])
+            out_array = ffi.new('double _Complex[]', self.size)
+        else:
+            in_array = ffi.new('double[]', [complex(value).real for value in point])
+            out_array = ffi.new('double[]', self.size)
+
+        # MAD-NG's map_eval enforces an exact length (num_vars) so we batch the call
+        pointers = self.pointer_array
+        batch_size = self.num_vars
+        for start in range(0, self.size, batch_size):
+            count = min(batch_size, self.size - start)
+            args = (
+                count,
+                pointers[start : start + count],
+                len(point),
+                in_array,
+                ffi.addressof(out_array, start),
+            )
+            if self.is_complex:
+                status = lib.madng_ctpsa_protected_map_eval_call(lib.mad_ctpsa_eval, *args)
+            else:
+                status = lib.madng_tpsa_protected_map_eval_call(lib.mad_tpsa_eval, *args)
+            if status:
+                self.flat[0]._raise_mad_error()
+
+        if self.is_complex:
+            return np.asarray([complex(vv) for vv in out_array]).reshape(self.shape)
+        return np.asarray([float(vv) for vv in out_array]).reshape(self.shape)
+
+    def compose(self, other: TpsaMap[MapSeriesT]) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Return the composition ``self ∘ other``.
+
+        ``other`` must contain one component for every descriptor variable. Descriptor
+        parameters are automatically appended as identity substitutions.
+        """
+        from .map import TpsaMap
+
+        if not isinstance(other, TpsaMap):
+            err_mess = f'Can only compose with a TpsaMap! Got {type(other)}'
+            raise TypeError(err_mess)
+        if other.size != self.num_vars:
+            err_mess = f'Expected a map with {self.num_vars} components, got {other.size}'
+            raise ValueError(err_mess)
+
+        left, right, _ = _align_descriptors(
+            self, other, extend_left=False, extend_right=True, allow_var_reordering=True
+        )
+
+        return left._compose_native(right.size + right.num_params, right.pointer_array_with_params)
+
+    def substitute(
+        self,
+        var_subs: SubstitutionGroup | None = None,
+        param_subs: SubstitutionGroup | None = None,
+        /,
+        **substitutions: Scalar | TpsaSeries,
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Simultaneously substitute variables and parameters.
+
+        Pass positional substitutions for all variables and/or parameters,
+        in descriptor order, or keyword substitutions for individual names.
+        A scalar or TPSA is broadcast to the entire corresponding group.
+        A sequence or one-dimensional array must contain one entry per name.
+        None and unspecified names retain their identity.
+        Scalars are interpreted as constant polynomials.
+        Positional and named substitutions cannot be combined.
+        """
+        if substitutions and (var_subs is not None or param_subs is not None):
+            err_mess = 'Cannot combine positional and named substitutions'
+            raise TypeError(err_mess)
+
+        descriptor = self.descriptor
+        for values, names, group in (
+            (var_subs, descriptor.var_names, 'variables'),
+            (param_subs, descriptor.param_names, 'parameters'),
+        ):
+            if values is None:
+                continue
+            if isinstance(values, (str, bytes, bytearray)):
+                err_mess = f'Invalid substitution for {group}: expected scalar, TPSA or sequence'
+                raise TypeError(err_mess)
+            if isinstance(values, np.ndarray):
+                if values.ndim != 1:
+                    err_mess = f'Substitution array for {group} must be one-dimensional'
+                    raise ValueError(err_mess)
+                values = values.tolist()
+            if isinstance(values, (Tpsa, ComplexTpsa)):
+                substitutions.update(dict.fromkeys(names, values))
+            elif isinstance(values, Sequence):
+                if len(values) != len(names):
+                    err_mess = f'Expected {len(names)} substitutions for {group}, got {len(values)}'
+                    raise ValueError(err_mess)
+                substitutions.update(zip(names, values, strict=True))
+            else:
+                substitutions.update(dict.fromkeys(names, values))
+
+        if not substitutions:
+            return cast('TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]', self.copy())
+
+        names = (*descriptor.var_names, *descriptor.param_names)
+        unknown = substitutions.keys() - set(names)
+        if unknown:
+            err_mess = f'Unknown variables or parameters: {sorted(unknown)}'
+            raise KeyError(err_mess)
+
+        # Determine the common descriptor.
+        for value in substitutions.values():
+            if isinstance(value, (Tpsa, ComplexTpsa)):
+                if set(value.descriptor.var_names) != set(descriptor.var_names):
+                    err_mess = 'Incompatible descriptor variables'
+                    raise ValueError(err_mess)
+                descriptor = descriptor.union(value.descriptor)
+
+        # Construct the full substitution array, including parameters.
+        components: list[TpsaSeries] = []
+        names = (*descriptor.var_names, *descriptor.param_names)
+        identities = (*descriptor.vars(), *descriptor.params())
+        for name, identity in zip(names, identities, strict=True):
+            value = substitutions.get(name, identity)
+            if isinstance(value, (Tpsa, ComplexTpsa)):
+                if value.descriptor is not descriptor:
+                    value = value.change_descriptor(descriptor)
+            else:
+                value = descriptor.constant(value)
+            components.append(value)
+
+        # Align descriptors and promote to complex if necessary.
+        left, right, _ = _align_descriptors(
+            self,
+            TpsaTensor(components),
+            allow_var_reordering=True,
+        )
+
+        return left._compose_native(right.size, right.pointer_array)
+
+    def _compose_native(self, nb: int, mb: ffi.CData) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Compose already-aligned TPSAs with a descriptor-ordered pointer array."""
+        zero = self.descriptor.complex_zero if self.is_complex else self.descriptor.zero
+        result = [zero(order=self.descriptor.order) for _ in range(self.size)]
+        mc = ffi.new('void*[]', [value.ptr for value in result])
+
+        # MAD-NG currently scans abs(na) instead of nb pointers for aliasing.
+        # Pad the backing array, but keep the actual substitution count unchanged.
+        # Remove once the alias check in mad_tpsa_comp.c uses sb instead of sa.
+        if self.size > nb:
+            mb = ffi.new('void*[]', [*mb, *([ffi.NULL] * (self.size - nb))])
+
+        args = (-self.size, self.pointer_array, nb, mb, mc)
+        if self.is_complex:
+            status = lib.madng_ctpsa_protected_map_binary_call(lib.mad_ctpsa_compose, *args)
+        else:
+            status = lib.madng_tpsa_protected_map_binary_call(lib.mad_tpsa_compose, *args)
+        if status:
+            self.flat[0]._raise_mad_error()
+        return cast(
+            'TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]',
+            self._new_like(cast('Sequence[TpsaSeriesT]', result)),
+        )
+
+    # ========================
+    # === Numpy Operations ===
+    # ========================
+
+    def to_nparray(self):
+        """Return an independent object array containing shared scalar TPSAs.
+
+        Assigning an array element does not replace a tensor slot. Mutating a
+        TPSA held in the array does affect its other aliases. Use
+        ``tensor.copy().to_nparray()`` for independent polynomial coefficients.
+        """
+        return np.reshape(self.flat, self.shape)
+
+    def transpose(self, *axes: int) -> TpsaTensor[TpsaSeriesT]:
+        """Return a zero-copy permuted view; no TPSA coefficients are copied."""
+        if not axes:
+            axes = tuple(reversed(range(self.rank)))
+        if len(axes) == 1 and isinstance(axes[0], (tuple, list)):
+            axes = tuple(axes[0])
+        if len(axes) != self.rank or any(
+            not -self.rank <= index(axis) < self.rank for axis in axes
+        ):
+            error_message = 'axes must be a permutation of tensor dimensions'
+            raise ValueError(error_message)
+        normalized = tuple(index(axis) % self.rank for axis in axes)
+        if set(normalized) != set(range(self.rank)):
+            error_message = 'axes must be a permutation of tensor dimensions'
+            raise ValueError(error_message)
+        return self._view(
+            self._offset,
+            tuple(self.shape[i] for i in normalized),
+            tuple(self._strides[i] for i in normalized),
+        )
+
+    def swapaxes(self, axis1: int, axis2: int) -> TpsaTensor[TpsaSeriesT]:
+        """Swap two axes without copying components."""
+        axes = list(range(self.rank))
+        a, b = index(axis1), index(axis2)
+        if not -self.rank <= a < self.rank or not -self.rank <= b < self.rank:
+            error_message = 'axis out of bounds'
+            raise ValueError(error_message)
+        a, b = a % self.rank, b % self.rank
+        axes[a], axes[b] = axes[b], axes[a]
+        return self.transpose(*axes)
+
+    @staticmethod
+    def _contract_einsum(
+        expression: str, *operands: TpsaTensor[TpsaSeriesT] | np.ndarray
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | Tpsa | ComplexTpsa:
+        """Contract TPSA and numeric operands using explicit Einstein indices.
+
+        Supports ASCII single-letter subscripts, repeated labels and explicit
+        ``->`` output; ellipsis and NumPy's advanced broadcasting are omitted.
+        """
+        if '...' in expression or '->' not in expression:
+            error_message = 'Use explicit einsum indices without ellipsis'
+            raise ValueError(error_message)
+        source, target = expression.replace(' ', '').split('->', 1)
+        inputs = source.split(',')
+        if len(inputs) != len(operands):
+            error_message = 'Number of operands does not match einsum expression'
+            raise ValueError(error_message)
+        if any(not isinstance(op, (TpsaTensor, np.ndarray)) for op in operands):
+            error_message = 'Operands must be TpsaTensor or numeric ndarray'
+            raise TypeError(error_message)
+        if any(any(letter not in ascii_letters for letter in part) for part in (*inputs, target)):
+            error_message = 'Only ASCII einsum labels are supported'
+            raise ValueError(error_message)
+        if len(set(target)) != len(target):
+            error_message = 'Output indices must be unique'
+            raise ValueError(error_message)
+
+        first = next((op for op in operands if isinstance(op, TpsaTensor)), None)
+        if first is None:
+            error_message = 'At least one operand must be a TpsaTensor'
+            raise TypeError(error_message)
+        descriptor = first.descriptor
+        numeric = any(isinstance(op, np.ndarray) and np.iscomplexobj(op) for op in operands)
+        complex_needed = numeric or any(
+            isinstance(op, TpsaTensor) and op.is_complex for op in operands
+        )
+        compatible: list[TpsaTensor[TpsaSeriesT] | np.ndarray] = []
+        for op in operands:
+            if isinstance(op, TpsaTensor):
+                if op.descriptor.var_names != descriptor.var_names:
+                    error_message = 'Incompatible variable order in einsum operands'
+                    raise ValueError(error_message)
+                descriptor = descriptor.union(op.descriptor)
+        for op in operands:
+            if isinstance(op, TpsaTensor) and op.descriptor is not descriptor:
+                op = op.change_descriptor(descriptor)
+            compatible.append(op)
+
+        sizes: dict[str, int] = {}
+        for labels, op in zip(inputs, compatible, strict=True):
+            shape = op.shape
+            if len(labels) != len(shape):
+                error_message = 'Einsum indices do not match operand rank'
+                raise ValueError(error_message)
+            for label, length in zip(labels, shape, strict=True):
+                if label in sizes and sizes[label] != length:
+                    error_message = f'Incompatible dimensions for index {label}'
+                    raise ValueError(error_message)
+                sizes[label] = length
+        if any(label not in sizes for label in target):
+            error_message = 'Output contains an undefined index'
+            raise ValueError(error_message)
+        reduced = tuple(label for label in sizes if label not in target)
+        output_shape = tuple(sizes[label] for label in target)
+        output: list[Tpsa | ComplexTpsa] = []
+        for out_idx in product(*(range(length) for length in output_shape)):
+            current = dict(zip(target, out_idx, strict=True))
+            total = descriptor.complex_zero() if complex_needed else descriptor.zero()
+            for contraction_idx in product(*(range(sizes[label]) for label in reduced)):
+                current.update(zip(reduced, contraction_idx, strict=True))
+                # Numeric ndarray elements and TPSA components have disparate
+                # multiplication overloads; the accumulator is dynamically typed.
+                term: Any = 1.0
+                for labels, op in zip(inputs, compatible, strict=True):
+                    idx = tuple(current[label] for label in labels)
+                    factor: Any = op[idx]
+                    term = term * factor
+                total = total + term
+            output.append(total)
+        if not output_shape:
+            return output[0]
+        return TpsaTensor(output, shape=output_shape)
+
+    @staticmethod
+    def einsum(
+        expression: str, *operands: TpsaTensor[Any] | np.ndarray
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | Tpsa | ComplexTpsa:
+        """Perform an explicit Einstein contraction over TPSA-valued arrays."""
+        return TpsaTensor._contract_einsum(expression, *operands)
+
+    def tensordot(
+        self,
+        other: TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | np.ndarray,
+        axes: int | tuple[Sequence[int], Sequence[int]] = 2,
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | Tpsa | ComplexTpsa:
+        """Contract the supplied axes following NumPy tensordot conventions."""
+        if isinstance(axes, int):
+            n = axes
+            if not 0 <= n <= min(self.rank, len(other.shape)):
+                error_message = 'Invalid contraction rank'
+                raise ValueError(error_message)
+            left_axes = tuple(range(self.rank - n, self.rank))
+            right_axes = tuple(range(n))
+        else:
+            left_axes, right_axes = tuple(axes[0]), tuple(axes[1])
+        if any(not -self.rank <= index(a) < self.rank for a in left_axes) or any(
+            not -len(other.shape) <= index(a) < len(other.shape) for a in right_axes
+        ):
+            error_message = 'Contraction axis out of bounds'
+            raise ValueError(error_message)
+        left_axes = tuple(index(a) % self.rank for a in left_axes)
+        right_axes = tuple(index(a) % len(other.shape) for a in right_axes)
+        if (
+            len(left_axes) != len(right_axes)
+            or len(set(left_axes)) != len(left_axes)
+            or len(set(right_axes)) != len(right_axes)
+        ):
+            error_message = 'Invalid contraction axes'
+            raise ValueError(error_message)
+        letters = iter(ascii_letters)
+        a = [next(letters) for _ in range(self.rank)]
+        b = [next(letters) for _ in range(len(other.shape))]
+        for i, j in zip(left_axes, right_axes, strict=True):
+            b[j] = a[i]
+        out = [v for i, v in enumerate(a) if i not in left_axes]
+        out += [v for i, v in enumerate(b) if i not in right_axes]
+        return self.einsum(f'{"".join(a)},{"".join(b)}->{"".join(out)}', self, other)
+
+    def inner(
+        self, other: TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | np.ndarray
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | Tpsa | ComplexTpsa:
+        """Contract the last axis of each operand (NumPy ``inner``)."""
+        return self.tensordot(other, axes=([-1], [-1]))
+
+    def trace(
+        self, *, axis1: int = 0, axis2: int = 1
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | Tpsa | ComplexTpsa:
+        """Sum the diagonal over two axes."""
+        if self.rank < 2:
+            error_message = 'trace requires a tensor of rank at least two'
+            raise ValueError(error_message)
+        if not -self.rank <= index(axis1) < self.rank or not -self.rank <= index(axis2) < self.rank:
+            error_message = 'trace axis out of bounds'
+            raise ValueError(error_message)
+        a, b = index(axis1) % self.rank, index(axis2) % self.rank
+        if a == b:
+            error_message = 'trace axes must differ'
+            raise ValueError(error_message)
+        letters = list(ascii_letters[: self.rank])
+        letters[b] = letters[a]
+        output = ''.join(letters[i] for i in range(self.rank) if i not in (a, b))
+        return self.einsum(f'{"".join(letters)}->{output}', self)
+
+    def __matmul__(
+        self,
+        other: TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | np.ndarray,
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | Tpsa | ComplexTpsa:
+        """NumPy-style matrix multiplication, *not* map composition."""
+        if self.rank < 1 or len(other.shape) < 1:
+            return NotImplemented
+        axes = ([-1], [-1] if len(other.shape) == 1 else [-2])
+        # tensordot preserves the remaining axes. For batch matmul this differs
+        # from NumPy broadcast semantics: reject stacked operands for now.
+        if self.rank > 2 or len(other.shape) > 2:
+            error_message = 'Batched matmul is not yet supported; use einsum'
+            raise NotImplementedError(error_message)
+        return self.tensordot(other, axes=axes)
+
+    def matmul(
+        self, other: TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | np.ndarray
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | Tpsa | ComplexTpsa:
+        """Multiply rank-one/rank-two tensor arrays, identically to ``@``."""
+        return self.__matmul__(other)
+
+    def __rmatmul__(
+        self, other: np.ndarray
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa] | Tpsa | ComplexTpsa:
+        """Matrix-multiply a numeric ndarray with a TPSA tensor."""
+        if not isinstance(other, np.ndarray):
+            return NotImplemented
+        if other.ndim not in (1, 2) or self.rank not in (1, 2):
+            error_message = 'Batched matmul is not yet supported'
+            raise NotImplementedError(error_message)
+        return TpsaTensor.einsum(
+            'ij,jk->ik'
+            if other.ndim == self.rank == 2
+            else (
+                'i,i->'
+                if other.ndim == self.rank == 1
+                else ('i,ij->j' if other.ndim == 1 else 'ij,j->i')
+            ),
+            other,
+            self,
+        )
+
+    # =============================
+    # === Arithmetic Operations ===
+    # =============================
+
+    def __eq__(self, other: object) -> bool:
+        """Compare to another tensor; True if all TPSAs and the descriptor are the same."""
+        if not isinstance(other, TpsaTensor):
+            return False
+        if self.descriptor != other.descriptor:
+            return False
+        if len(self.flat) != len(other.flat):
+            return False
+        return all(tt1 == tt2 for tt1, tt2 in zip(self.flat, other.flat, strict=True))
+
+    def __neg__(self) -> Self:
+        """Negate every component and preserve the container type."""
+        components = [-cast('TpsaSeries', tpsa) for tpsa in self.flat]
+        return self._new_like(cast('Sequence[TpsaSeriesT]', components))
+
+    def _elementwise(
+        self, other: object, operation: str, *, reverse: bool = False
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Implement consistent descriptor alignment for elementwise arithmetic."""
+        left: TpsaTensor[Any] = self
+        right: object = other
+        if isinstance(other, np.ndarray):
+            if other.shape != self.shape:
+                error_message = 'Numeric array must have matching tensor shape'
+                raise ValueError(error_message)
+            # Numeric entries are independent of descriptor variables.
+            right = TpsaTensor(
+                [self.descriptor.constant(value) for value in other.flat],
+                shape=self.shape,
+            )
+        if isinstance(right, TpsaTensor):
+            if right.shape != self.shape:
+                error_message = 'Tensor operands must have the same shape'
+                raise ValueError(error_message)
+            left, right, _ = _align_descriptors(self, right)
+            operands = right.flat
+        elif isinstance(right, (Tpsa, ComplexTpsa)):
+            left, right, _ = _align_descriptors(self, right)
+            operands = (right,) * self.size
+        elif isinstance(right, (SupportsFloat, SupportsComplex)):
+            operands = (right,) * self.size
+        else:
+            return NotImplemented
+        # SeriesT is bounded by _TpsaBase; arithmetic specialises in Tpsa and
+        # ComplexTpsa. Dynamic intermediate operands bridge those overloads.
+        typed_operands = cast('tuple[Any, ...]', tuple(operands))
+        left_components = cast('tuple[Any, ...]', left.flat)
+        if operation == 'add':
+            components = [
+                b + a if reverse else a + b
+                for a, b in zip(left_components, typed_operands, strict=True)
+            ]
+        elif operation == 'sub':
+            components = [
+                b - a if reverse else a - b
+                for a, b in zip(left_components, typed_operands, strict=True)
+            ]
+        elif operation == 'mul':
+            components = [a * b for a, b in zip(left_components, typed_operands, strict=True)]
+        else:
+            error_message = 'Unsupported arithmetic operation'
+            raise ValueError(error_message)
+        return cast('TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]', left._new_like(components))
+
+    def __add__(self, other: object) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Add TPSAs componentwise after label-compatible descriptor alignment."""
+        return self._elementwise(other, 'add')
+
+    __radd__ = __add__
+
+    def __sub__(self, other: object) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Subtract TPSAs componentwise."""
+        return self._elementwise(other, 'sub')
+
+    def __rsub__(self, other: object) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Subtract tensor components from the other operand."""
+        return self._elementwise(other, 'sub', reverse=True)
+
+    def __mul__(self, other: object) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Multiply by a numeric or TPSA scalar, not a tensor."""
+        # if isinstance(other, (TpsaTensor, np.ndarray)):
+        #     return NotImplemented
+        return self._elementwise(other, 'mul')
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other: Scalar) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Divide tensor components by a numeric scalar."""
+        if not isinstance(other, (SupportsFloat, SupportsComplex)):
+            return NotImplemented
+        components = cast('tuple[Any, ...]', self.flat)
+        return cast(
+            'TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]',
+            self._new_like([tpsa / other for tpsa in components]),
+        )
