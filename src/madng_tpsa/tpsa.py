@@ -198,8 +198,10 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
 
         return coeffs
 
-    def homogeneous(self, degree: int, *, wrt: str = 'all') -> Tpsa:
+    def homogeneous(self, degree: int, *, wrt: str | tuple[str, ...] = 'all') -> Tpsa:
         """Select combined ('all'), phase-space ('vars'), or parameter degree.
+
+        A tuple of argument names selects their summed degree.
 
         Grouped selection retains the original total allocation order because
         the selected terms can have a higher combined degree.

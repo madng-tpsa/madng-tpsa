@@ -907,8 +907,8 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             self._new_like(cast('Sequence[TpsaSeriesT]', components)),
         )
 
-    def homogeneous(self, degree: int, *, wrt: str = 'all') -> Self:
-        """Select combined, phase-space, or parameter degree componentwise."""
+    def homogeneous(self, degree: int, *, wrt: str | tuple[str, ...] = 'all') -> Self:
+        """Select combined, grouped, or named-argument degree componentwise."""
         return self._new_like([tpsa.homogeneous(degree, wrt=wrt) for tpsa in self.flat])
 
     def truncate(self, degree: int) -> TpsaTensor[TpsaSeriesT]:

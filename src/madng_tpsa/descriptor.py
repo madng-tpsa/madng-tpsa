@@ -50,12 +50,14 @@ class _NativeDescriptor:
         'tpsas',
         'complex_tpsas',
         'degree_table',
+        'subset_degrees',
         '__weakref__',
     )
 
     def __init__(self, ptr: Any) -> None:
         self.ptr = ptr
         self.degree_table: np.ndarray | None = None
+        self.subset_degrees: dict[tuple[int, ...], np.ndarray] = {}
         self.address = int(ffi.cast('uintptr_t', ptr))
         self.instances: WeakValueDictionary[
             tuple[type, tuple[str, ...], tuple[str, ...]], Descriptor
@@ -393,6 +395,31 @@ class Descriptor:
             grown.setflags(write=False)
             self._owner.degree_table = table = grown
         return table[:, :size]
+
+    def _subset_degree_table(self, size: int, names: tuple[str, ...]) -> np.ndarray:
+        """Cache the degree of an explicit group of named arguments."""
+        labels = self.var_names + self.param_names
+        if len(set(names)) != len(names) or any(name not in labels for name in names):
+            err_mess = 'wrt must contain distinct known variable or parameter names'
+            raise ValueError(err_mess)
+        # Cache on native indices rather than Python labels, because differently
+        # labelled descriptors can share the same native owner.
+        indices = tuple(sorted(labels.index(name) for name in names))
+        cache = self._owner.subset_degrees
+        table = cache.get(indices)
+        if table is None or table.size < size:
+            grown = np.empty(size, dtype=np.uint8)
+            start = 0 if table is None else table.size
+            if table is not None:
+                grown[:start] = table
+            length = self.monomial_length
+            mono = ffi.new('unsigned char[]', length)
+            for i in range(start, size):
+                lib.mad_desc_mono(self.ptr, i, length, mono, ffi.NULL)
+                grown[i] = sum(mono[j] for j in indices)
+            grown.setflags(write=False)
+            cache[indices] = table = grown
+        return table[:size]
 
     def is_valid_monomial(self, monomial: Sequence[object] | np.ndarray) -> bool:
         """Whether ``monomial`` is representable (querying beyond order is illegal in the C API)."""

@@ -297,14 +297,17 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
             and np.allclose(a, b, atol=atol, rtol=rtol)
         )
 
-    def _homogeneous_grouped(self, degree: int, wrt: str) -> Self:
+    def _homogeneous_grouped(self, degree: int, wrt: str | tuple[str, ...]) -> Self:
         degree = self._validate_degree(degree, self.truncation_order)
-        if wrt not in ('vars', 'params'):
-            err_mess = "wrt must be 'all', 'vars', or 'params'"
-            raise ValueError(err_mess)
         values = self._coefficient_array()
-        degrees = self.descriptor._degree_table(values.size)
-        values[degrees[0 if wrt == 'vars' else 1] != degree] = 0
+        if isinstance(wrt, tuple):
+            degrees = self.descriptor._subset_degree_table(values.size, wrt)
+        elif wrt in ('vars', 'params'):
+            degrees = self.descriptor._degree_table(values.size)[0 if wrt == 'vars' else 1]
+        else:
+            err_mess = "wrt must be 'all', 'vars', 'params', or a tuple of argument names"
+            raise ValueError(err_mess)
+        values[degrees != degree] = 0
         return self._with_coefficients(values)
 
     @property
@@ -338,7 +341,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         """Return the constant coefficient."""
 
     @abstractmethod
-    def homogeneous(self, degree: int, *, wrt: str = 'all') -> Self:
+    def homogeneous(self, degree: int, *, wrt: str | tuple[str, ...] = 'all') -> Self:
         """Return the homogeneous part of the requested degree."""
 
     @abstractmethod
