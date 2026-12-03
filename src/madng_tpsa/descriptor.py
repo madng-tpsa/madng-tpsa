@@ -49,11 +49,13 @@ class _NativeDescriptor:
         'instances',
         'tpsas',
         'complex_tpsas',
+        'degree_table',
         '__weakref__',
     )
 
     def __init__(self, ptr: Any) -> None:
         self.ptr = ptr
+        self.degree_table: np.ndarray | None = None
         self.address = int(ffi.cast('uintptr_t', ptr))
         self.instances: WeakValueDictionary[
             tuple[type, tuple[str, ...], tuple[str, ...]], Descriptor
@@ -375,6 +377,22 @@ class Descriptor:
         max_order_arr = ffi.new('unsigned char[]', self.monomial_length)
         lib.mad_desc_maxord(self._ptr, self.monomial_length, max_order_arr)
         return tuple(max_order_arr)
+
+    def _degree_table(self, size: int) -> np.ndarray:
+        """Cache phase-space and parameter degrees in native index order."""
+        table = self._owner.degree_table
+        if table is None or table.shape[1] < size:
+            grown = np.empty((2, size), dtype=np.uint8)
+            start = 0 if table is None else table.shape[1]
+            if table is not None:
+                grown[:, :start] = table
+            po = ffi.new('unsigned char*')
+            for i in range(start, size):
+                total = lib.mad_desc_mono(self.ptr, i, 0, ffi.NULL, po)
+                grown[0, i], grown[1, i] = total - po[0], po[0]
+            grown.setflags(write=False)
+            self._owner.degree_table = table = grown
+        return table[:, :size]
 
     def is_valid_monomial(self, monomial: Sequence[object] | np.ndarray) -> bool:
         """Whether ``monomial`` is representable (querying beyond order is illegal in the C API)."""

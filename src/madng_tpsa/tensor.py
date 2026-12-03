@@ -464,6 +464,7 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         var_name_map: Mapping[str, str] | None = None,
         param_name_map: Mapping[str, str] | None = None,
         truncate: bool = False,
+        truncation_order: int | None = None,
     ) -> Self:
         """Convert the TpsaTensor to a new descriptor."""
         return self._new_like(
@@ -473,6 +474,7 @@ class TpsaTensor(Generic[TpsaSeriesT]):
                     var_name_map=var_name_map,
                     param_name_map=param_name_map,
                     truncate=truncate,
+                    truncation_order=truncation_order,
                 )
                 for tpsa in self.flat
             ]
@@ -724,6 +726,18 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             return float(lib.mad_ctpsa_mnrm(self.size, self.pointer_array))
         return float(lib.mad_tpsa_mnrm(self.size, self.pointer_array))
 
+    def is_close(self, other: TpsaTensor, *, atol: float = 1e-12, rtol: float = 1e-10) -> bool:
+        """Compare corresponding coefficients of tensors on the same descriptor."""
+        return (
+            isinstance(other, TpsaTensor)
+            and self.shape == other.shape
+            and self.descriptor is other.descriptor
+            and all(
+                a.is_close(b, atol=atol, rtol=rtol)
+                for a, b in zip(self.flat, other.flat, strict=True)
+            )
+        )
+
     # ==================
     # === Attributes ===
     # ==================
@@ -893,9 +907,9 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             self._new_like(cast('Sequence[TpsaSeriesT]', components)),
         )
 
-    def homogeneous(self, degree: int) -> TpsaTensor[TpsaSeriesT]:
-        """Return only the homogeneous part of exactly `degree` for each of the tensor's TPSAs."""
-        return self._new_like([tpsa.homogeneous(degree) for tpsa in self.flat])
+    def homogeneous(self, degree: int, *, wrt: str = 'all') -> Self:
+        """Select combined, phase-space, or parameter degree componentwise."""
+        return self._new_like([tpsa.homogeneous(degree, wrt=wrt) for tpsa in self.flat])
 
     def truncate(self, degree: int) -> TpsaTensor[TpsaSeriesT]:
         """Return a tensor where all TPSAs are truncated through `degree`."""

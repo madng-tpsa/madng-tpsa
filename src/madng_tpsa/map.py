@@ -527,20 +527,12 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
             for name, expected_series, actual_series in zip(
                 left.component_names, left.flat, reconstructed.flat, strict=True
             ):
-                expected = expected_series.monomial_coeffs(tol=0)
-                actual = actual_series.monomial_coeffs(tol=0)
-                for monomial in expected.keys() | actual.keys():
-                    lhs = expected.get(monomial, 0)
-                    rhs = actual.get(monomial, 0)
-                    if not np.isclose(lhs, rhs, atol=atol, rtol=rtol):
-                        err_mess = (
-                            'Native log_fgrad did not reconstruct the input map: '
-                            f'coordinate {name}, monomial {monomial}, '
-                            f'expected {lhs}, obtained {rhs}. '
-                            'The logarithm may not have converged or the map '
-                            'may lie outside the represented TPSA order.'
-                        )
-                        raise ValueError(err_mess)
+                if not expected_series.is_close(actual_series, atol=atol, rtol=rtol):
+                    raise ValueError(
+                        'Native log_fgrad did not reconstruct the input map: '
+                        f'coordinate {name}. The logarithm may not have converged '
+                        'or the map may lie outside the represented TPSA order.'
+                    )
         return field
 
     def log_poisson(

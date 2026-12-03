@@ -175,6 +175,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         var_name_map: Mapping[str, str] | None = None,
         param_name_map: Mapping[str, str] | None = None,
         truncate: bool = False,
+        truncation_order: int | None = None,
     ) -> Self:
         """Convert this TPSA to a different descriptor.
 
@@ -182,10 +183,23 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         if truncate=True; otherwise an error is raised. If a variable or
         parameter is absent from the destination descriptor and the
         polynomial depends on it, conversion raises a ValueError, even
-        when truncate=True.
+        when truncate=True. By default the allocation order is preserved
+        (bounded by the target descriptor); truncation_order explicitly
+        selects the new allocation order. Expanding it does not recover
+        coefficients discarded by previous truncations.
         """
         old = self.descriptor
-        if descriptor is old and not var_name_map and not param_name_map:
+        target_order = (
+            min(self.truncation_order, descriptor.order)
+            if truncation_order is None
+            else self._validate_degree(truncation_order, descriptor.order)
+        )
+        if (
+            descriptor is old
+            and not var_name_map
+            and not param_name_map
+            and target_order == self.truncation_order
+        ):
             return self.copy()
 
         positions = [
@@ -195,8 +209,28 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
             ),
         ]
 
-        target_order = min(self.truncation_order, descriptor.order)
         result = type(self)(descriptor, truncation_order=target_order)
+
+        # Native convert silently drops unrepresentable terms. Only take this
+        # path if loss is explicitly allowed or impossible by the order caps.
+        # Never pass a negative index: upstream convert currently has an
+        # unsafe indexing path when a removed variable has zero exponent.
+        if all(target is not None for target in positions):
+            degree = self.degree
+            caps = descriptor.max_orders
+            lossless = (
+                degree <= target_order
+                and min(old.param_order, degree) <= descriptor.param_order
+                and all(
+                    min(cap, degree) <= caps[target]  # ty: ignore
+                    for cap, target in zip(old.max_orders, positions, strict=True)
+                )
+            )
+            if truncate or lossless:
+                prefix, _, _ = self._native_array_spec()
+                indices = ffi.new('int[]', positions)
+                getattr(lib, prefix + '_convert')(self.ptr, result.ptr, len(positions), indices, 0)
+                return result
 
         for monomial, coefficient in self.monomial_coeffs(tol=0).items():
             exponents = [0] * descriptor.monomial_length
@@ -208,7 +242,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
                     raise ValueError(err_mess)
 
             # Check allocated order and all descriptor restrictions.
-            if not descriptor.is_valid_monomial(exponents):
+            if sum(exponents) > target_order or not descriptor.is_valid_monomial(exponents):
                 if truncate:
                     continue
                 err_mess = f'New descriptor cannot represent {tuple(exponents)}'
@@ -216,6 +250,62 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
             result.set(exponents, cast('_InputCoefficient', coefficient))
 
         return result
+
+    def _native_array_spec(self):
+        from .complex_tpsa import ComplexTpsa
+
+        if isinstance(self, ComplexTpsa):
+            return 'mad_ctpsa', 'double _Complex[]', np.complex128
+        return 'mad_tpsa', 'double[]', np.float64
+
+    def _coefficient_array(self) -> np.ndarray:
+        """Return an independent dense array in native coefficient-index order."""
+        prefix, ctype, dtype = self._native_array_spec()
+        size = getattr(lib, prefix + '_len')(self.ptr, True)  # noqa: FBT003
+        values = np.empty(size, dtype=dtype)
+        getattr(lib, prefix + '_getv')(self.ptr, 0, size, ffi.from_buffer(ctype, values))
+        return values
+
+    def _with_coefficients(self, values: np.ndarray) -> Self:
+        """Build a fresh series from a native coefficient-array prefix."""
+        prefix, ctype, dtype = self._native_array_spec()
+        result = type(self)(self.descriptor, truncation_order=self.truncation_order)
+        values = np.ascontiguousarray(values, dtype=dtype)
+        getattr(lib, prefix + '_setv')(result.ptr, 0, values.size, ffi.from_buffer(ctype, values))
+        getattr(lib, prefix + '_update')(result.ptr)
+        return result
+
+    def is_close(self, other: _TpsaBase, *, atol: float = 1e-12, rtol: float = 1e-10) -> bool:
+        """Compare all coefficients on the same descriptor; missing orders are zero.
+
+        The relative tolerance is measured against other, as in numpy.isclose.
+        Non-finite coefficients never compare equal.
+        """
+        if not np.isfinite(atol) or not np.isfinite(rtol) or atol < 0 or rtol < 0:
+            err_mess = 'Comparison tolerances must be finite and non-negative'
+            raise ValueError(err_mess)
+        if not isinstance(other, _TpsaBase) or other.descriptor is not self.descriptor:
+            return False
+        a, b = self._coefficient_array(), other._coefficient_array()
+        if a.size < b.size:
+            a = np.pad(a, (0, b.size - a.size))
+        elif b.size < a.size:
+            b = np.pad(b, (0, a.size - b.size))
+        return bool(
+            np.all(np.isfinite(a))
+            and np.all(np.isfinite(b))
+            and np.allclose(a, b, atol=atol, rtol=rtol)
+        )
+
+    def _homogeneous_grouped(self, degree: int, wrt: str) -> Self:
+        degree = self._validate_degree(degree, self.truncation_order)
+        if wrt not in ('vars', 'params'):
+            err_mess = "wrt must be 'all', 'vars', or 'params'"
+            raise ValueError(err_mess)
+        values = self._coefficient_array()
+        degrees = self.descriptor._degree_table(values.size)
+        values[degrees[0 if wrt == 'vars' else 1] != degree] = 0
+        return self._with_coefficients(values)
 
     @property
     @abstractmethod
@@ -248,7 +338,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         """Return the constant coefficient."""
 
     @abstractmethod
-    def homogeneous(self, degree: int) -> Self:
+    def homogeneous(self, degree: int, *, wrt: str = 'all') -> Self:
         """Return the homogeneous part of the requested degree."""
 
     @abstractmethod

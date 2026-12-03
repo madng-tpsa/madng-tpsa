@@ -198,8 +198,14 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
 
         return coeffs
 
-    def homogeneous(self, degree: int) -> Tpsa:
-        """Return only the homogeneous part of exactly `degree`."""
+    def homogeneous(self, degree: int, *, wrt: str = 'all') -> Tpsa:
+        """Select combined ('all'), phase-space ('vars'), or parameter degree.
+
+        Grouped selection retains the original total allocation order because
+        the selected terms can have a higher combined degree.
+        """
+        if wrt != 'all':
+            return self._homogeneous_grouped(degree, wrt)
         degree = self._validate_degree(degree, self.truncation_order)
         result = self.descriptor.zero(order=degree)
         lib.mad_tpsa_getord(self._ptr, result._ptr, degree)

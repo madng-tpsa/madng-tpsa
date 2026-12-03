@@ -27,6 +27,7 @@ CDEF = """
     unsigned char mad_desc_maxord(const void* d, int n, unsigned char* no);
     _Bool mad_desc_isvalidm(const void* d, int n, const unsigned char* m);
     int mad_desc_idxm(const void* d, int n, const unsigned char* m);
+    unsigned char mad_desc_mono(const void* d, int i, int n, unsigned char* m, unsigned char* po);
 
     void* mad_tpsa_newd(void* desc, unsigned char mo);
     const void* mad_tpsa_desc(const void* t);
@@ -40,6 +41,10 @@ CDEF = """
     int mad_tpsa_isval(const void* t);
     double mad_tpsa_geti(void* t, int i);
     void mad_tpsa_getv(const void* t, int i, int n, double* v);
+    int mad_tpsa_len(const void* t, _Bool hi);
+    void mad_tpsa_setv(void* t, int i, int n, const double* v);
+    void mad_tpsa_update(void* t);
+    void mad_tpsa_convert(const void* t, void* r, int n, int* t2r, int pb);
     double mad_tpsa_getm(void* t, int n, const unsigned char* m);
     void mad_tpsa_seti(void* t, int i, double a, double b);
     void mad_tpsa_setm(void* t, int n, const unsigned char* m, double a, double b);
@@ -77,6 +82,10 @@ CDEF = """
     int mad_ctpsa_equ(const void* a, const void* b, double tol);
     void mad_ctpsa_geti_r(const void* t, int i, double _Complex* r);
     void mad_ctpsa_getv(const void* t, int i, int n, double _Complex* v);
+    int mad_ctpsa_len(const void* t, _Bool hi);
+    void mad_ctpsa_setv(void* t, int i, int n, const double _Complex* v);
+    void mad_ctpsa_update(void* t);
+    void mad_ctpsa_convert(const void* t, void* r, int n, int* t2r, int pb);
     void mad_ctpsa_getm_r(const void* t, int n, const unsigned char* m, double _Complex* r);
     void mad_ctpsa_seti_r(void* t, int i, double a_re, double a_im, double b_re, double b_im);
     void mad_ctpsa_setm_r(void* t, int n, const unsigned char* m, double a_re, double a_im, double b_re, double b_im);

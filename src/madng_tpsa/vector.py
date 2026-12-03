@@ -263,6 +263,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         var_name_map: Mapping[str, str] | None = None,
         param_name_map: Mapping[str, str] | None = None,
         truncate: bool = False,
+        truncation_order: int | None = None,
     ) -> Self:
         """Convert a full vector, including its output-coordinate ordering."""
         rename = var_name_map or {}
@@ -281,6 +282,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
                 var_name_map=var_name_map,
                 param_name_map=param_name_map,
                 truncate=truncate,
+                truncation_order=truncation_order,
             )
             for name, component in self.named_components.items()
         }
@@ -689,7 +691,7 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
     ) -> TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]:
         """Construct the native Hamiltonian vector field ``F = -S grad(f)``.
 
-        A scalar ``f`` in ``exp_poisson(f)`` uses the *negative* of this field.
+        ``M.exp_poisson(f)`` applies ``M.exp_fgrad(F)`` with this field.
         """
         if not isinstance(generator, (Tpsa, ComplexTpsa)):
             err_mess = 'Generator must be a Tpsa or ComplexTpsa'
@@ -719,7 +721,12 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         return cast('TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]', TpsaVectorField(output))
 
     def to_generator(
-        self, *, validate: bool = True, atol: float = 1e-12, rtol: float = 1e-10
+        self,
+        *,
+        extend_order: bool = False,
+        validate: bool = True,
+        atol: float = 1e-12,
+        rtol: float = 1e-10,
     ) -> Tpsa | ComplexTpsa:
         """Recover a scalar generator from a Hamiltonian vector field ``int_0^x S F(x';0) dx'``.
 
@@ -727,7 +734,10 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         the map is interpreted as ``F = -S grad(f)``, with canonical
         variable ordering ``(q1, p1, q2, p2, ...)``. The recovered generator
         has its phase-space-independent integration term ``C(parameters)``
-        fixed to zero.
+        fixed to zero. With extend_order=True, use a descriptor of one
+        higher total order, increasing the individual variable caps by one
+        and preserving the parameter caps. This makes the top-order
+        Hamiltonian of a Taylor map representable.
 
         With ``validate=True`` (default), reconstruct the field from the
         candidate generator and compare *all* represented coefficients.
@@ -738,9 +748,23 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         if self.num_vars % 2:
             err_mess = 'Hamiltonian fields require an even number of variables'
             raise ValueError(err_mess)
-        if atol < 0 or rtol < 0:
-            err_mess = 'atol and rtol must be non-negative'
+        if not np.isfinite(atol) or not np.isfinite(rtol) or atol < 0 or rtol < 0:
+            err_mess = 'Validation tolerances must be finite and non-negative'
             raise ValueError(err_mess)
+        if extend_order:
+            d = self.descriptor
+            gd = Descriptor(
+                var_names=d.var_names,
+                order=d.order + 1,
+                param_names=d.param_names,
+                param_order=d.param_order,
+                max_orders=tuple(cap + 1 for cap in d.max_orders[: d.num_vars])
+                + d.max_orders[d.num_vars :],
+            )
+            if self.norm() == 0.0:
+                return gd.complex_zero() if self.is_complex else gd.zero()
+            lifted = self.change_descriptor(gd, truncation_order=gd.order)
+            return lifted.to_generator(validate=validate, atol=atol, rtol=rtol)
         if self.is_complex:
             result = self.descriptor.complex_zero(order=self.descriptor.order)
             protected_func = lib.madng_ctpsa_protected_map_to_scalar_call
@@ -759,49 +783,33 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
             self.flat[0]._raise_mad_error()
 
         if self.num_params:
-            # Native fld2vec divides each coefficient by its phase-space degree.
-            # Parameter-only slots can therefore become NaN (0/0), even though
-            # the undetermined integration term C(parameters) must be zero.
-            # Rebuild a clean series: assigning zero in place is insufficient,
-            # since native setm computes 0 * NaN + 0, which remains NaN.
-            if isinstance(result, ComplexTpsa):
-                clean = self.descriptor.complex_zero(order=result.truncation_order)
-                clean.update(
-                    {
-                        monomial: coefficient
-                        for monomial, coefficient in result.monomial_coeffs(tol=0).items()
-                        if any(monomial[: self.num_vars])
-                    }
-                )
-            else:
-                clean = self.descriptor.zero(order=result.truncation_order)
-                clean.update(
-                    {
-                        monomial: coefficient
-                        for monomial, coefficient in result.monomial_coeffs(tol=0).items()
-                        if any(monomial[: self.num_vars])
-                    }
-                )
-            result = clean
+            # Work around upstream fld2vec's 0/0 in parameter-only slots.
+            # Bulk read/write avoids rebuilding every finite monomial and
+            # does not hide non-finite coefficients in dynamical terms.
+            values = result._coefficient_array()
+            bad = np.flatnonzero(~np.isfinite(values))
+            if bad.size:
+                po = ffi.new('unsigned char*')
+                for i in bad:
+                    total = lib.mad_desc_mono(self.descriptor.ptr, int(i), 0, ffi.NULL, po)
+                    if total != po[0] or np.isinf(values[i]):
+                        err_mess = 'Non-finite dynamical coefficient from fld2vec'
+                        raise ValueError(err_mess)
+                values[bad] = 0
+                result = result._with_coefficients(values)
 
         if validate:
             rebuilt = TpsaVectorField.from_generator(result)
             for name, original, reconstructed in zip(
                 self.component_names, self.flat, rebuilt.flat, strict=True
             ):
-                expected = original.monomial_coeffs(tol=0)
-                actual = reconstructed.monomial_coeffs(tol=0)
-                for monomial in expected.keys() | actual.keys():
-                    lhs = expected.get(monomial, 0.0)
-                    rhs = actual.get(monomial, 0.0)
-                    if not np.isclose(lhs, rhs, atol=atol, rtol=rtol):
-                        err_mess = (
-                            f'Field is not representable as a Hamiltonian generator '
-                            f'at the descriptor truncation order: coordinate {name}, '
-                            f'monomial {monomial}, original {lhs}, reconstructed {rhs}. '
-                            'The field may be non-integrable or require higher order.'
-                        )
-                        raise ValueError(err_mess)
+                if not original.is_close(reconstructed, atol=atol, rtol=rtol):
+                    err_mess = (
+                        'Field is not representable as a Hamiltonian generator '
+                        f'at the descriptor truncation order: coordinate {name}. '
+                        'The field may be non-integrable or require higher order.'
+                    )
+                    raise ValueError(err_mess)
         return result
 
     # =======================
