@@ -51,7 +51,7 @@ def test_other_labels_and_explicit_formatting_labels():
     assert k.format() == 'heat_plus'
     assert [c.header for c in f.format(style='table').columns] == [
         'x',
-        'px',
+        'pₓ',
         'heat_plus',
         'coefficient',
     ]

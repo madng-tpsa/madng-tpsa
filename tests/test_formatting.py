@@ -137,8 +137,8 @@ def test_named_vector_formatting(container):
     assert vector.format(style='code', max_tpsa=1) == 'x = x + px**2\n...'
     assert vector.format(max_tpsa=0) == '...'
     table = vector.format(style='table')
-    assert [column.header for column in table.columns] == ['output', 'x', 'px', 'coefficient']
-    assert list(table.columns[0].cells) == ['x', '', 'px']
+    assert [column.header for column in table.columns] == ['output', 'x', 'pₓ', 'coefficient']
+    assert list(table.columns[0].cells) == ['x', '', 'pₓ']
     assert table.rows[1].end_section
 
 
@@ -200,9 +200,9 @@ def test_explicit_tolerance_and_parameter_labels():
     assert '1e-15 * x' in t.format(style='code', tol=1e-16)
     assert t.format(style='code') == 'k_1'
     table = TpsaTensor([t]).format(style='table', tol=1e-16)
-    assert [column.header for column in table.columns] == ['i0', 'x', 'px', 'k_1', 'coefficient']
+    assert [column.header for column in table.columns] == ['i0', 'x', 'pₓ', 'k_1', 'coefficient']
     assert table.row_count == 2
-    assert r'\mathrm{k\_1}' in t.format(style='math').data
+    assert r'k_1' in t.format(style='math').data
 
 
 @pytest.mark.parametrize('style', ['unicode', 'code', 'table', 'math'])

@@ -527,6 +527,8 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         style: FormatStringStyle = 'unicode',
         *,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> str: ...
 
@@ -536,6 +538,8 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         style: Literal['table'],
         *,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> PrintableTable: ...
 
@@ -545,6 +549,8 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         style: Literal['math'],
         *,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> LatexExpression: ...
 
@@ -554,6 +560,8 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         style: FormatStyle,
         *,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> str | PrintableTable: ...
 
@@ -562,10 +570,19 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         style: FormatStyle = 'unicode',
         *,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> str | PrintableTable:
         """Format the TPSA as text, a Rich table, or LaTeX mathematics."""
-        return format_polynomial(tpsa=self, style=style, max_terms=max_terms, tol=tol)
+        return format_polynomial(
+            tpsa=self,
+            style=style,
+            max_terms=max_terms,
+            coeff_spec=coeff_spec,
+            force_momenta=force_momenta,
+            tol=tol,
+        )
 
     def __repr__(self) -> str:
         """Return a compact, human-readable polynomial representation."""

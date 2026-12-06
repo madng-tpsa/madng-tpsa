@@ -658,6 +658,8 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         *,
         max_tpsa: int | None = None,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> str: ...
 
@@ -668,6 +670,8 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         *,
         max_tpsa: int | None = None,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> PrintableTable: ...
 
@@ -678,6 +682,8 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         *,
         max_tpsa: int | None = None,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> LatexExpression: ...
 
@@ -688,6 +694,8 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         *,
         max_tpsa: int | None = None,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> str | PrintableTable: ...
 
@@ -697,6 +705,8 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         *,
         max_tpsa: int | None = None,
         max_terms: int | None = None,
+        coeff_spec: str | None = None,
+        force_momenta: tuple[str, ...] = (),
         tol: float | None = None,
     ) -> str | PrintableTable:
         """Format the tensor as text, a Rich table, or LaTeX mathematics."""
@@ -708,6 +718,8 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             style=style,
             max_tpsa=max_tpsa,
             max_terms=max_terms,
+            coeff_spec=coeff_spec,
+            force_momenta=force_momenta,
             tol=tol,
         )
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 from itertools import product
 from math import prod
 from typing import TYPE_CHECKING, Literal, TypeAlias, overload
+from warnings import warn
 
 from rich.console import Console
 from rich.table import Table
@@ -23,6 +24,11 @@ if TYPE_CHECKING:
 FormatStyle = Literal['unicode', 'code', 'math', 'table']
 FormatStringStyle = Literal['unicode', 'code']
 _Coefficients: TypeAlias = dict[tuple[int, ...], float | complex]
+
+
+# ===========================
+# === Custum Output Types ===
+# ===========================
 
 
 class LatexExpression(str):
@@ -51,6 +57,10 @@ class PrintableTable(Table):
             console.print(self)
         return capture.get().rstrip('\n')
 
+
+# ======================
+# === Character Maps ===
+# ======================
 
 # q is missing
 _SUPERSCRIPT_MAP = str.maketrans(
@@ -146,6 +156,7 @@ _GREEK_MAP = {
     'delta': 'δ',
     'Epsilon': 'Ε',
     'epsilon': 'ε',
+    'varepsilon': 'ϵ',  # Note that LaTeX uses \epsilon for varepsilon and vice-versa
     'Zeta': 'Ζ',
     'zeta': 'ζ',
     'Eta': 'Η',
@@ -202,10 +213,17 @@ def to_subscript(s: str | int) -> str:
     return s.translate(_SUBSCRIPT_MAP)
 
 
-def format_coeff(coef: SupportsFloat) -> str:
+# ==============================
+# === Formatting Polynomials ===
+# ==============================
+
+
+def format_coeff(coef: SupportsFloat, coeff_spec: str | None = None) -> str:
     """Format a coefficient with explicit exponential notation."""
     value = float(coef)
-    formatted = f'{value:.3g}' if 0.1 <= abs(value) < 1000.0 else f'{value:.2e}'
+    if coeff_spec is None:
+        coeff_spec = '.3g' if 0.1 <= abs(value) < 1000.0 else '.2e'
+    formatted = f'{value:{coeff_spec}}'
     parts = formatted.split('e')
     if len(parts) == 1:
         return parts[0]
@@ -216,26 +234,38 @@ def format_coeff(coef: SupportsFloat) -> str:
     return f'{base}·10{to_superscript(str(exponent))}'
 
 
-def _parse_phasor_name(coord: str) -> tuple[str, str] | None:
+def format_coord(coord: str, force_momenta: tuple[str, ...] = ()) -> str:
+    """Format Greek letters, momenta, action variables, and signed phasor coordinates."""
+    cc, sub, sup = _parse_coord(coord, force_momenta)
+    cc = _GREEK_MAP.get(cc, cc)
+    sub = _GREEK_MAP.get(sub, sub)
+    sup = _GREEK_MAP.get(sup, sup)
+    return f'{cc}{to_subscript(sub)}{to_superscript(sup)}'
+
+
+def _parse_coord(coord: str, force_momenta: tuple[str, ...]) -> tuple[str, str, str]:
+    """Parse sub- and superscript for momenta, action variables, and signed phasor coordinates."""
+    if coord in force_momenta and len(coord) == 1:
+        err_mess = 'Momenta need to have length > 1.'
+        raise ValueError(err_mess)
+    # Action variable
+    if coord in ('Jx', 'Jy', 'Js'):
+        return 'J', coord[1], ''
+    # Phasor variable
     base, _, suffix = coord.rpartition('_')
     if base in ('hx', 'hy', 'hs') and suffix in ('plus', 'minus'):
-        return base[1], '+' if suffix == 'plus' else '-'
-    return None
-
-
-def format_coord(coord: str) -> str:
-    """Format Greek letters, momenta and signed phasor coordinates."""
-    phasor = _parse_phasor_name(coord)
-    if phasor is not None:
-        plane, sign = phasor
-        return f'h{to_subscript(plane)}{to_superscript(sign)}'
-    new_coord = _GREEK_MAP.get(coord, coord)
-    if new_coord == coord and coord.startswith('p') and len(coord) > 1:
-        # Try momenta
-        momentum = new_coord[1:]
-        momentum = to_subscript(_GREEK_MAP.get(momentum, momentum))
-        return f'p{momentum}'
-    return new_coord
+        return 'h', base[1], '+' if suffix == 'plus' else '-'
+    # Momenta
+    if coord in force_momenta:
+        return coord[0], coord[1:], ''
+    if (
+        coord not in _GREEK_MAP
+        and coord[0] == 'p'
+        and len(coord) > 1
+        and (len(coord) == 2 or coord[1:] in _GREEK_MAP)
+    ):
+        return 'p', coord[1:], ''
+    return coord, '', ''
 
 
 @overload
@@ -245,6 +275,8 @@ def format_polynomial(
     labels: Sequence[str] | None = None,
     style: FormatStringStyle = 'unicode',
     max_terms: int | None = None,
+    coeff_spec: str | None = None,
+    force_momenta: tuple[str, ...] = (),
     tol: float | None = None,
 ) -> str: ...
 
@@ -256,6 +288,8 @@ def format_polynomial(
     labels: Sequence[str] | None = None,
     style: Literal['table'],
     max_terms: int | None = None,
+    coeff_spec: str | None = None,
+    force_momenta: tuple[str, ...] = (),
     tol: float | None = None,
 ) -> PrintableTable: ...
 
@@ -267,6 +301,8 @@ def format_polynomial(
     labels: Sequence[str] | None = None,
     style: Literal['math'],
     max_terms: int | None = None,
+    coeff_spec: str | None = None,
+    force_momenta: tuple[str, ...] = (),
     tol: float | None = None,
 ) -> LatexExpression: ...
 
@@ -278,6 +314,8 @@ def format_polynomial(
     labels: Sequence[str] | None = None,
     style: FormatStyle,
     max_terms: int | None = None,
+    coeff_spec: str | None = None,
+    force_momenta: tuple[str, ...] = (),
     tol: float | None = None,
 ) -> str | PrintableTable: ...
 
@@ -288,6 +326,8 @@ def format_polynomial(
     labels: Sequence[str] | None = None,
     style: FormatStyle = 'unicode',
     max_terms: int | None = None,
+    coeff_spec: str | None = None,
+    force_momenta: tuple[str, ...] = (),
     tol: float | None = None,
 ) -> str | PrintableTable:
     """Format ``tpsa`` using ``labels`` for variables and parameters."""
@@ -296,12 +336,16 @@ def format_polynomial(
         labels = tpsa.descriptor.var_names + tpsa.descriptor.param_names
     coeffs, truncated = _select_coefficients(tpsa, max_terms, tol)
     if style == 'table':
-        table = _create_table(labels)
-        _add_polynomial_rows(table, coeffs, truncated=truncated)
+        table = _create_table(labels, (), force_momenta)
+        _add_polynomial_rows(table, coeffs, coeff_spec=coeff_spec, truncated=truncated)
         return table
     if style == 'math':
-        return LatexExpression(_format_expression(coeffs, labels, style, truncated=truncated))
-    return _format_expression(coeffs, labels, style, truncated=truncated)
+        return LatexExpression(
+            _format_expression(
+                coeffs, labels, style, coeff_spec, force_momenta, truncated=truncated
+            )
+        )
+    return _format_expression(coeffs, labels, style, coeff_spec, force_momenta, truncated=truncated)
 
 
 def _validate_limits(max_tpsa: int | None = None, max_terms: int | None = None) -> None:
@@ -323,14 +367,23 @@ def _select_coefficients(
 
 
 def _format_expression(
-    coeffs: _Coefficients, labels: Sequence[str], style: FormatStyle, *, truncated: bool
+    coeffs: _Coefficients,
+    labels: Sequence[str],
+    style: FormatStyle,
+    coeff_spec: str | None,
+    force_momenta: tuple[str, ...],
+    *,
+    truncated: bool,
 ) -> str:
     if style == 'unicode':
-        expression = _format_unicode(coeffs, labels)
+        expression = _format_unicode(coeffs, labels, coeff_spec, force_momenta)
     elif style == 'code':
-        expression = _format_code(coeffs, labels)
+        if force_momenta != ():
+            warn_message = "Argument 'force_momenta' is not used when style='code'."
+            warn(warn_message, UserWarning, stacklevel=2)
+        expression = _format_code(coeffs, labels, coeff_spec)
     elif style == 'math':
-        expression = _format_latex(coeffs, labels)
+        expression = _format_latex(coeffs, labels, coeff_spec, force_momenta)
     else:
         message = "Style must be 'unicode', 'code', 'math', or 'table'"
         raise ValueError(message)
@@ -340,81 +393,106 @@ def _format_expression(
     return f'{expression} + {ellipsis}' if coeffs else ellipsis
 
 
-def _format_unicode(coeffs: dict[tuple[int, ...], float | complex], labels: Sequence[str]) -> str:
+def _format_unicode(
+    coeffs: dict[tuple[int, ...], float | complex],
+    labels: Sequence[str],
+    coeff_spec: str | None,
+    force_momenta: tuple[str, ...],
+) -> str:
     """Format a series into an expression such as ``'1.38·10⁻¹² + ζ + 2pζ - 3ζ² - 2ζpζ - pζ²'``."""
-    formatted_labels = tuple(format_coord(ll) for ll in labels)
     return _format_terms(
         coeffs,
-        formatted_labels,
+        tuple(format_coord(ll, force_momenta) for ll in labels),
         separator='·',
         format_power=lambda label, exponent: (
             f'({label}){to_superscript(exponent)}'
             if label.endswith(('⁺', '⁻'))
             else f'{label}{to_superscript(exponent)}'
         ),
-        format_coeff=format_coeff,
+        format_coeff=lambda ss: format_coeff(ss, coeff_spec=coeff_spec),
     )
 
 
-def _format_code(coeffs: dict[tuple[int, ...], float | complex], labels: Sequence[str]) -> str:
+def _format_code(
+    coeffs: dict[tuple[int, ...], float | complex],
+    labels: Sequence[str],
+    coeff_spec: str | None = None,
+) -> str:
     """Format a series into an expression such as ``'12 + 2 * x + 3 * x * y**2'``."""
     return _format_terms(
         coeffs,
         labels,
         separator=' * ',
         format_power=lambda label, exponent: f'{label}**{exponent}',
+        format_coeff=None if coeff_spec is None else lambda ss: f'{ss:{coeff_spec}}',
     )
 
 
-def _format_coord_latex(coord: str) -> str:
-    phasor = _parse_phasor_name(coord)
-    if phasor is not None:
-        plane, sign = phasor
-        return rf'h_{{{plane}}}^{{{sign}}}'
-    if coord in _GREEK_MAP:
-        return '\\' + coord
-    if coord.startswith('p') and (coord[1:] in _GREEK_MAP or coord[1:] in ('x', 'y', 'z', 't')):
-        return rf'p_{{{_format_coord_latex(coord[1:])}}}'
-    escaped = coord.translate(
-        str.maketrans(
-            {
-                '\\': r'\backslash{}',
-                '{': r'\{',
-                '}': r'\}',
-                '_': r'\_',
-                '%': r'\%',
-                '&': r'\&',
-                '#': r'\#',
-                '$': r'\$',
-                '^': r'\^{}',
-                '~': r'\~{}',
-                ' ': r'\ ',
-            }
-        )
-    )
-    if len(coord) == 1 and coord.isascii() and coord.isalpha():
-        return escaped
-    return rf'\mathrm{{{escaped}}}'
+def _latex_greek(ss: str) -> str:
+    if ss == 'epsilon':
+        return '\\' + 'varepsilon'
+    if ss == 'varepsilon':
+        return '\\' + 'epsilon'
+    if ss in _GREEK_MAP:
+        return '\\' + ss
+    return ss
 
 
-def _format_latex_coeff(value: float) -> str:
-    mantissa, sep, exponent = f'{value:g}'.partition('e')
+def _format_coord_latex(coord: str, force_momenta: tuple[str, ...]) -> str:
+    cc, sub, sup = _parse_coord(coord, force_momenta)
+    cc = _latex_greek(cc)
+    sub = _latex_greek(sub)
+    sup = _latex_greek(sup)
+    if sub != '' and sup != '':
+        cc = rf'{cc}_{{{sub}}}^{{{sup}}}'
+    elif sup != '':
+        cc = rf'{cc}^{{{sup}}}'
+    elif sub != '':
+        cc = rf'{cc}_{{{sub}}}'
+    return cc
+    # if len(coord) == 1 and coord.isascii() and coord.isalpha():
+    #     return escaped
+    # return rf'\mathrm{{{escaped}}}'
+
+
+def _format_latex_coeff(value: float, coeff_spec: str | None) -> str:
+    value_str = f'{value:g}' if coeff_spec is None else f'{value:{coeff_spec}}'
+    mantissa, sep, exponent = value_str.partition('e')
     return rf'{mantissa}\times 10^{{{int(exponent)}}}' if sep else mantissa
 
 
-def _format_latex(coeffs: _Coefficients, labels: Sequence[str]) -> str:
+def _format_latex(
+    coeffs: _Coefficients,
+    labels: Sequence[str],
+    coeff_spec: str | None,
+    force_momenta: tuple[str, ...],
+) -> str:
     return _format_terms(
         coeffs,
-        tuple(_format_coord_latex(label) for label in labels),
+        tuple(_format_coord_latex(label, force_momenta) for label in labels),
         separator=' ',
         format_power=lambda label, exponent: (
             rf'({label})^{{{exponent}}}'
             if label.endswith(('^{+}', '^{-}'))
             else rf'{label}^{{{exponent}}}'
         ),
-        format_coeff=_format_latex_coeff,
+        format_coeff=lambda ss: _format_latex_coeff(ss, coeff_spec),
         imaginary_unit=r'\mathrm{i}',
     )
+
+
+def _factors(
+    monomial: tuple[int, ...],
+    labels: Sequence[str],
+    format_power: Callable[[str, int], str],
+) -> list[str]:
+    factors = []
+    for label, exponent in zip(labels, monomial, strict=True):
+        if exponent == 1:
+            factors.append(label)
+        elif exponent > 1:
+            factors.append(format_power(label, exponent))
+    return factors
 
 
 def _format_terms(
@@ -473,31 +551,21 @@ def _format_terms(
     return ''.join(chunks)
 
 
-def _factors(
-    monomial: tuple[int, ...],
-    labels: Sequence[str],
-    format_power: Callable[[str, int], str],
-) -> list[str]:
-    factors = []
-    for label, exponent in zip(labels, monomial, strict=True):
-        if exponent == 1:
-            factors.append(label)
-        elif exponent > 1:
-            factors.append(format_power(label, exponent))
-    return factors
-
-
-def _format_table_label(label: str) -> str:
+def _format_table_label(label: str, force_momenta: tuple[str, ...]) -> str:
     # Preserve the existing literal table labels for ordinary coordinates.
-    return format_coord(label) if _parse_phasor_name(label) is not None else label
+    return format_coord(label, force_momenta)
 
 
-def _create_table(labels: Sequence[str], prefix: Sequence[str] = ()) -> PrintableTable:
+def _create_table(
+    labels: Sequence[str],
+    prefix: Sequence[str],
+    force_momenta: tuple[str, ...],
+) -> PrintableTable:
     table = PrintableTable(show_header=True, title=None, header_style='bold deep_pink2')
     for label in prefix:
         table.add_column(label, justify='left', style='bold green', no_wrap=True)
     for label in labels:
-        table.add_column(_format_table_label(label), justify='right')
+        table.add_column(_format_table_label(label, force_momenta), justify='right')
     table.add_column('coefficient', justify='right', style='cyan')
     return table
 
@@ -506,14 +574,17 @@ def _add_polynomial_rows(
     table: PrintableTable,
     coeffs: _Coefficients,
     *,
+    coeff_spec: str | None = None,
     indices: Sequence[str] = (),
     truncated: bool = False,
     end_section: bool = False,
 ) -> None:
     from rich.text import Text
 
+    if coeff_spec is None:
+        coeff_spec = 'g'
     rows: list[tuple[str | Text, ...]] = [
-        (*(str(exponent) for exponent in monomial), f'{coefficient:g}')
+        (*(str(exponent) for exponent in monomial), f'{coefficient:{coeff_spec}}')
         for monomial, coefficient in coeffs.items()
     ]
     num_exponents = len(table.columns) - len(indices) - 1
@@ -525,6 +596,87 @@ def _add_polynomial_rows(
     for i, row in enumerate(rows):
         prefix = indices if i == 0 else ('',) * len(indices)
         table.add_row(*prefix, *row, end_section=end_section and i == len(rows) - 1)
+
+
+# ==========================
+# === Formatting Tensors ===
+# ==========================
+
+
+def _format_tensor(
+    components: Sequence[_TpsaBase[Any, Any]],
+    shape: tuple[int, ...],
+    labels: Sequence[str],
+    *,
+    names: Sequence[str] | None = None,
+    style: FormatStyle = 'unicode',
+    max_tpsa: int | None = None,
+    max_terms: int | None = None,
+    coeff_spec: str | None = None,
+    force_momenta: tuple[str, ...] = (),
+    tol: float | None = None,
+) -> str | PrintableTable:
+    """Format a tensor or named vector without stringifying rich display objects."""
+    _validate_limits(max_tpsa, max_terms)
+    if style not in ('unicode', 'code', 'math', 'table'):
+        message = "Style must be 'unicode', 'code', 'math', or 'table'"
+        raise ValueError(message)
+    selected = components[:max_tpsa]
+    omitted = len(selected) < len(components)
+    if style == 'table':
+        prefix = ('output',) if names is not None else tuple(f'i{i}' for i in range(len(shape)))
+        table = _create_table(labels, prefix, force_momenta)
+        if omitted:
+            table.caption = f'Showing {len(selected)} of {len(components)} components (… omitted)'
+        indices = product(*(range(n) for n in shape))
+        for i, (index, tpsa) in enumerate(zip(indices, selected, strict=False)):
+            coeffs, truncated = _select_coefficients(tpsa, max_terms, tol)
+            row_indices = (
+                (_format_table_label(names[i], force_momenta),)
+                if names is not None
+                else tuple(str(j) for j in index)
+            )
+            _add_polynomial_rows(
+                table,
+                coeffs,
+                coeff_spec=coeff_spec,
+                indices=row_indices,
+                truncated=truncated,
+                end_section=i < len(selected) - 1,
+            )
+        return table
+
+    expressions = []
+    for tpsa in selected:
+        coeffs, truncated = _select_coefficients(tpsa, max_terms, tol)
+        expressions.append(
+            _format_expression(
+                coeffs, labels, style, coeff_spec, force_momenta, truncated=truncated
+            )
+        )
+
+    if names is not None:
+        if style == 'math':
+            rows = [
+                rf'{_format_coord_latex(name, force_momenta)} &= {expression}'
+                for name, expression in zip(names[: len(selected)], expressions, strict=True)
+            ]
+            if omitted:
+                rows.append(r'\vdots')
+            return LatexExpression(_latex_environment('aligned', rows))
+        display_names = [
+            format_coord(name, force_momenta) if style == 'unicode' else name for name in names
+        ]
+        rows = [
+            f'{name} = {expression}'
+            for name, expression in zip(display_names[: len(selected)], expressions, strict=True)
+        ]
+        if omitted:
+            rows.append('...')
+        return '\n'.join(rows)
+    if style == 'math':
+        return LatexExpression(_format_latex_tensor(expressions, shape))
+    return _format_nested(expressions, shape)
 
 
 def _format_nested(components: Sequence[str], shape: tuple[int, ...]) -> str:
@@ -593,70 +745,3 @@ def _format_latex_tensor(components: Sequence[str], shape: tuple[int, ...]) -> s
         matrix = _format_latex_matrix(components[start : start + stride], matrix_shape)
         rows.append(rf'T_{{{label},:,:}} &= {matrix}')
     return _latex_environment('aligned', rows)
-
-
-def _format_tensor(
-    components: Sequence[_TpsaBase[Any, Any]],
-    shape: tuple[int, ...],
-    labels: Sequence[str],
-    *,
-    names: Sequence[str] | None = None,
-    style: FormatStyle = 'unicode',
-    max_tpsa: int | None = None,
-    max_terms: int | None = None,
-    tol: float | None = None,
-) -> str | PrintableTable:
-    """Format a tensor or named vector without stringifying rich display objects."""
-    _validate_limits(max_tpsa, max_terms)
-    if style not in ('unicode', 'code', 'math', 'table'):
-        message = "Style must be 'unicode', 'code', 'math', or 'table'"
-        raise ValueError(message)
-    selected = components[:max_tpsa]
-    omitted = len(selected) < len(components)
-    if style == 'table':
-        prefix = ('output',) if names is not None else tuple(f'i{i}' for i in range(len(shape)))
-        table = _create_table(labels, prefix)
-        if omitted:
-            table.caption = f'Showing {len(selected)} of {len(components)} components (… omitted)'
-        indices = product(*(range(n) for n in shape))
-        for i, (index, tpsa) in enumerate(zip(indices, selected, strict=False)):
-            coeffs, truncated = _select_coefficients(tpsa, max_terms, tol)
-            row_indices = (
-                (_format_table_label(names[i]),)
-                if names is not None
-                else tuple(str(j) for j in index)
-            )
-            _add_polynomial_rows(
-                table,
-                coeffs,
-                indices=row_indices,
-                truncated=truncated,
-                end_section=i < len(selected) - 1,
-            )
-        return table
-
-    expressions = []
-    for tpsa in selected:
-        coeffs, truncated = _select_coefficients(tpsa, max_terms, tol)
-        expressions.append(_format_expression(coeffs, labels, style, truncated=truncated))
-
-    if names is not None:
-        if style == 'math':
-            rows = [
-                rf'{_format_coord_latex(name)} &= {expression}'
-                for name, expression in zip(names[: len(selected)], expressions, strict=True)
-            ]
-            if omitted:
-                rows.append(r'\vdots')
-            return LatexExpression(_latex_environment('aligned', rows))
-        display_names = [format_coord(name) if style == 'unicode' else name for name in names]
-        rows = [
-            f'{name} = {expression}'
-            for name, expression in zip(display_names[: len(selected)], expressions, strict=True)
-        ]
-        if omitted:
-            rows.append('...')
-        return '\n'.join(rows)
-    if style == 'math':
-        return LatexExpression(_format_latex_tensor(expressions, shape))
-    return _format_nested(expressions, shape)
