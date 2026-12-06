@@ -17,7 +17,8 @@ def test_momentum_parameter_change_basis() -> None:
             'pzeta': lambda delta: (
                 (2 * delta + delta**2) / (1 + np.sqrt(1 + b0**2 * (2 * delta + delta**2)))
             ),
-        }
+        },
+        full_order=True,
     )
     new = result.descriptor
     assert new.var_names == ('x',)
@@ -82,6 +83,7 @@ def test_mixed_variable_parameter_and_complex_promotion() -> None:
     result = t.change_basis(
         {'x': lambda u, v: u + 1j * v, 'k': lambda u, v: v + u**2},
         names={'x': 'u', 'k': 'v'},
+        full_order=True,
     )
     assert result.descriptor.var_names == ('u',)
     assert result.descriptor.param_names == ('v',)

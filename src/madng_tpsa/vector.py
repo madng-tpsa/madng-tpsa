@@ -616,12 +616,14 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         var_subs: SubstitutionGroup | None = None,
         param_subs: SubstitutionGroup | None = None,
         /,
+        *,
+        full_order: bool = False,
         **substitutions: Scalar | TpsaSeries,
     ) -> TpsaVector[Tpsa] | TpsaVector[ComplexTpsa]:
         """Substitute variables and parameters, preserving the vector type."""
         return cast(
             'TpsaVector[Tpsa] | TpsaVector[ComplexTpsa]',
-            super().substitute(var_subs, param_subs, **substitutions),
+            super().substitute(var_subs, param_subs, full_order=full_order, **substitutions),
         )
 
     @overload
@@ -921,10 +923,12 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
 
     # TODO: G.lie_transform(F) = exp(lie_bracket(F, .)) G
 
-    def compose(self, other: TpsaMap[MapSeriesT]) -> TpsaVector[Tpsa] | TpsaVector[ComplexTpsa]:
+    def compose(
+        self, other: TpsaMap[MapSeriesT], *, full_order: bool = False
+    ) -> TpsaVector[Tpsa] | TpsaVector[ComplexTpsa]:
         """Component substitution of a vector field with a map."""
         # NEED to return a TpsaVector as this is substitution, not composition
-        return TpsaVector(super().compose(other).flat)
+        return TpsaVector(super().compose(other, full_order=full_order).flat)
 
     # ====================
     # === Typing Casts ===
@@ -939,10 +943,12 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         var_subs: SubstitutionGroup | None = None,
         param_subs: SubstitutionGroup | None = None,
         /,
+        *,
+        full_order: bool = False,
         **substitutions: Scalar | TpsaSeries,
     ) -> TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]:
         """Substitute variables and parameters, preserving the vector field type."""
         return cast(
             'TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]',
-            super().substitute(var_subs, param_subs, **substitutions),
+            super().substitute(var_subs, param_subs, full_order=full_order, **substitutions),
         )

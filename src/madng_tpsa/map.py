@@ -569,15 +569,20 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
             validate=validate, atol=atol, rtol=rtol, pair_factors=pair_factors
         )
 
-    def pullback(self, function: Tpsa | ComplexTpsa) -> Tpsa | ComplexTpsa:
-        """Return ``function ∘ self`` (ordinary, not inverse, pullback)."""
+    def pullback(
+        self, function: Tpsa | ComplexTpsa, *, full_order: bool = False
+    ) -> Tpsa | ComplexTpsa:
+        """Return ``function ∘ self`` (ordinary, not inverse, pullback).
+
+        Preserve the function's active order unless ``full_order=True``.
+        """
         if not isinstance(function, (Tpsa, ComplexTpsa)):
             err_mess = 'Pullback requires a scalar TPSA'
             raise TypeError(err_mess)
         left, right, _ = _align_descriptors(
             self, function, extend_left=True, extend_right=False, allow_var_reordering=True
         )
-        return TpsaTensor([right]).compose(left).flat[0]
+        return TpsaTensor([right]).compose(left, full_order=full_order).flat[0]
 
     def to_complex(self) -> TpsaMap[ComplexTpsa]:
         """Promote the components, preserving the TpsaMap container. Only for typing."""
@@ -587,19 +592,25 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     # === Typing Casts ===
     # ====================
 
-    def compose(self, other: TpsaMap[MapSeriesT]) -> TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]:
+    def compose(
+        self, other: TpsaMap[MapSeriesT], *, full_order: bool = False
+    ) -> TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]:
         """Compose full coordinate maps, preserving the TpsaMap result type."""
-        return cast('TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]', super().compose(other))
+        return cast(
+            'TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]', super().compose(other, full_order=full_order)
+        )
 
     def substitute(
         self,
         var_subs: SubstitutionGroup | None = None,
         param_subs: SubstitutionGroup | None = None,
         /,
+        *,
+        full_order: bool = False,
         **substitutions: Scalar | TpsaSeries,
     ) -> TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]:
         """Substitute variables and parameters, preserving the map type."""
         return cast(
             'TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]',
-            super().substitute(var_subs, param_subs, **substitutions),
+            super().substitute(var_subs, param_subs, full_order=full_order, **substitutions),
         )

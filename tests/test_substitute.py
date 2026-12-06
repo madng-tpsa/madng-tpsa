@@ -123,7 +123,7 @@ def test_substitute_zero_parameters() -> None:
     k, h = d.params()
     m = TpsaMap([3 + x + k * x * px + h * x, px + k * h])
 
-    result = m.substitute(**dict.fromkeys(d.param_names, 0))
+    result = m.substitute(**dict.fromkeys(d.param_names, False))
 
     assert isinstance(result, TpsaMap)
     assert result.descriptor is d
@@ -330,7 +330,11 @@ def test_substitute_allocates_higher_order() -> None:
     t.set((2, 0, 0, 0), 1)
     m = TpsaMap([t, px])
 
-    result = m.substitute(x=t)
+    default = m.substitute(x=t)
+    assert default.flat[0].truncation_order == 2
+    assert default.flat[0].is_zero()
+
+    result = m.substitute(x=t, full_order=True)
 
     assert result.components == (x**4, px)
     assert result.flat[0].truncation_order == 4

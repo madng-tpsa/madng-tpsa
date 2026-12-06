@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from inspect import Parameter, signature
-from typing import TYPE_CHECKING, SupportsComplex, SupportsFloat, cast
+from typing import TYPE_CHECKING, SupportsComplex, SupportsFloat
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -30,6 +30,7 @@ def change_basis(
     transformations: Mapping[str, BasisTransformation],
     *,
     names: Mapping[str, str] | None = None,
+    full_order: bool = False,
 ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
     """Rename coordinate slots and compose all components in the new algebra."""
     old = tensor.descriptor
@@ -44,7 +45,7 @@ def change_basis(
         err_mess = f'Names supplied for untransformed coordinates: {sorted(unknown)}'
         raise ValueError(err_mess)
     if not transformations:
-        return cast('TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]', tensor.copy())
+        return tensor._substitute_named({}, full_order=full_order)
 
     unchanged = set(old_names) - transformations.keys()
     arguments = {}
@@ -119,4 +120,4 @@ def change_basis(
     # Both conversion and composition allocate independently for every logical
     # slot. In particular, neither operation writes through views or aliases.
     converted = tensor.change_descriptor(new, var_name_map=var_map, param_name_map=param_map)
-    return converted.substitute(**substitutions)
+    return converted._substitute_named(substitutions, full_order=full_order)

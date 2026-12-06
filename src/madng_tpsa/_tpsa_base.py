@@ -205,6 +205,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         transformations: Mapping[str, BasisTransformation],
         *,
         names: Mapping[str, str] | None = None,
+        full_order: bool = False,
     ) -> Tpsa | ComplexTpsa:
         """Re-express this series in new coordinates, with independent storage.
 
@@ -218,7 +219,11 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         """
         from .tensor import TpsaTensor
 
-        return TpsaTensor([self]).change_basis(transformations, names=names).flat[0]
+        return (
+            TpsaTensor([self])
+            .change_basis(transformations, names=names, full_order=full_order)
+            .flat[0]
+        )
 
     def change_descriptor(
         self,

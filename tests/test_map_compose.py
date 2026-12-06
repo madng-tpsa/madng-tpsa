@@ -151,7 +151,11 @@ def test_compose_allocates_order_for_new_higher_degree_terms() -> None:
 
     outer = TpsaTensor([outer_component])
     inner = TpsaMap([inner_component, inner_px])
-    composed = outer.compose(inner)
+    default = outer.compose(inner)
+    assert default.flat[0].truncation_order == 2
+    assert default.flat[0].is_zero()
+
+    composed = outer.compose(inner, full_order=True)
 
     assert composed.flat[0].get((4, 0)) == 1
     assert composed[0].truncation_order >= 4

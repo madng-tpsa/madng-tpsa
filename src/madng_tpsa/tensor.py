@@ -1070,11 +1070,18 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
         return evaluate(self, var_values, param_values)
 
-    def compose(self, other: TpsaMap[MapSeriesT]) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+    def compose(
+        self, other: TpsaMap[MapSeriesT], *, full_order: bool = False
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
         """Return the composition ``self ∘ other``.
 
         ``other`` must contain one component for every descriptor variable. Descriptor
         parameters are automatically appended as identity substitutions.
+        Each output retains the corresponding outer component's active truncation
+        order by default. With ``full_order=True``, compute to the common descriptor's
+        order instead. The inner map is treated as a stored polynomial: its active
+        orders do not cap the output (e.g. a first-order identity is exact).
+        Nonzero constant terms may invalidate the interpretation as a Taylor jet.
         """
         from .map import TpsaMap
 
@@ -1089,13 +1096,16 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             self, other, extend_left=False, extend_right=True, allow_var_reordering=True
         )
 
-        return left._compose_native(right.size + right.num_params, right.pointer_array_with_params)
+        return left._compose_native(
+            right.size + right.num_params, right.pointer_array_with_params, full_order=full_order
+        )
 
     def change_basis(
         self,
         transformations: Mapping[str, BasisTransformation],
         *,
         names: Mapping[str, str] | None = None,
+        full_order: bool = False,
     ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
         """Simultaneously re-express all components in new coordinates.
 
@@ -1117,9 +1127,11 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         The output has the same shape and concrete built-in container type,
         with independent coefficient allocations for every logical slot, even
         for views, repeated references, or an empty transformation. Descriptors
-        may be interned. Nonempty transformations compute to descriptor order;
-        previously discarded input coefficients cannot be recovered. An empty
-        transformation is equivalent to ``copy()``.
+        may be interned. By default each output retains the corresponding input's
+        active truncation order. Set ``full_order=True`` to compute to descriptor
+        order, treating the stored inputs as exact polynomials. Previously discarded
+        coefficients cannot be recovered. An empty transformation is equivalent to
+        ``copy()`` by default; with ``full_order=True`` it also expands allocations.
 
         This is a substitution of inputs, not a conjugation of maps or a
         transformation of vector components. Invertibility and symplecticity
@@ -1140,13 +1152,15 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         """
         from ._basis import change_basis
 
-        return change_basis(self, transformations, names=names)
+        return change_basis(self, transformations, names=names, full_order=full_order)
 
     def substitute(
         self,
         var_subs: SubstitutionGroup | None = None,
         param_subs: SubstitutionGroup | None = None,
         /,
+        *,
+        full_order: bool = False,
         **substitutions: Scalar | TpsaSeries,
     ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
         """Simultaneously substitute variables and parameters.
@@ -1158,7 +1172,16 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         None and unspecified names retain their identity.
         Scalars are interpreted as constant polynomials.
         Positional and named substitutions cannot be combined.
+
+        Each output retains its outer component's active truncation order by default.
+        With ``full_order=True``, compute to the common descriptor's order instead.
+        Substitution expressions are treated as stored polynomials, as in ``compose``.
+        The name ``full_order`` is reserved; use positional substitutions for a
+        coordinate with that name.
         """
+        if not isinstance(full_order, (bool, np.bool_)):
+            err_mess = 'full_order must be a boolean; use positional substitutions for that name'
+            raise TypeError(err_mess)
         if substitutions and (var_subs is not None or param_subs is not None):
             err_mess = 'Cannot combine positional and named substitutions'
             raise TypeError(err_mess)
@@ -1188,8 +1211,20 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             else:
                 substitutions.update(dict.fromkeys(names, values))
 
+        return self._substitute_named(substitutions, full_order=full_order)
+
+    def _substitute_named(
+        self, substitutions: Mapping[str, Scalar | TpsaSeries], *, full_order: bool = False
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Apply named substitutions after the public argument normalisation."""
+        descriptor = self.descriptor
         if not substitutions:
-            return cast('TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]', self.copy())
+            return cast(
+                'TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]',
+                self.change_descriptor(descriptor, truncation_order=descriptor.order)
+                if full_order
+                else self.copy(),
+            )
 
         names = (*descriptor.var_names, *descriptor.param_names)
         unknown = substitutions.keys() - set(names)
@@ -1225,12 +1260,16 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             allow_var_reordering=True,
         )
 
-        return left._compose_native(right.size, right.pointer_array)
+        return left._compose_native(right.size, right.pointer_array, full_order=full_order)
 
-    def _compose_native(self, nb: int, mb: ffi.CData) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+    def _compose_native(
+        self, nb: int, mb: ffi.CData, *, full_order: bool = False
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
         """Compose already-aligned TPSAs with a descriptor-ordered pointer array."""
         zero = self.descriptor.complex_zero if self.is_complex else self.descriptor.zero
-        result = [zero(order=self.descriptor.order) for _ in range(self.size)]
+        order = self.descriptor.order
+        # Keep the native batch homogeneous, then enforce per-output active orders.
+        result = [zero(order=order) for _ in range(self.size)]
         mc = ffi.new('void*[]', [value.ptr for value in result])
 
         # MAD-NG currently scans abs(na) instead of nb pointers for aliasing.
@@ -1246,6 +1285,13 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             status = lib.madng_tpsa_protected_map_binary_call(lib.mad_tpsa_compose, *args)
         if status:
             self.flat[0]._raise_mad_error()
+        if not full_order:
+            result = [
+                value.truncate(source.truncation_order)
+                if source.truncation_order < order
+                else value
+                for source, value in zip(self.flat, result, strict=True)
+            ]
         return cast(
             'TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]',
             self._new_like(cast('Sequence[TpsaSeriesT]', result)),
