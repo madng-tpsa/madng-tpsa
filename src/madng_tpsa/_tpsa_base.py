@@ -10,8 +10,10 @@ if TYPE_CHECKING:
 
     from numpy.typing import DTypeLike
 
-    from ._typing import DerivativeDirection
+    from ._typing import BasisTransformation, DerivativeDirection
+    from .complex_tpsa import ComplexTpsa
     from .formatting import FormatStringStyle, FormatStyle, LatexExpression, PrintableTable
+    from .tpsa import Tpsa
 
 import json
 import operator
@@ -167,6 +169,26 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
             coeff_dict[monomial] = cls._from_json_friendly_coefficient(coefficient)
         instance.update(coeff_dict)
         return instance
+
+    def change_basis(
+        self,
+        transformations: Mapping[str, BasisTransformation],
+        *,
+        names: Mapping[str, str] | None = None,
+    ) -> Tpsa | ComplexTpsa:
+        """Re-express this series in new coordinates, with independent storage.
+
+        See :meth:`TpsaTensor.change_basis` for callable conventions, descriptor
+        inference and truncation rules.
+
+        Examples
+        --------
+        >>> t = Descriptor(('x',), order=4).var('x')
+        >>> new_t = t.change_basis({'x': lambda u: u + u**2})
+        """
+        from .tensor import TpsaTensor
+
+        return TpsaTensor([self]).change_basis(transformations, names=names).flat[0]
 
     def change_descriptor(
         self,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal, TypeAlias, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from typing import Any, SupportsComplex, SupportsFloat
 
     import numpy as np
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     Scalar: TypeAlias = SupportsFloat | SupportsComplex
     SelectionValue: TypeAlias = bool | int | np.integer[Any]
     TpsaSeries: TypeAlias = Tpsa | ComplexTpsa
+    BasisTransformation: TypeAlias = Callable[..., Scalar | TpsaSeries]
     # A positional derivative argument is one direction, optionally with a multiplicity.
     DerivativeDirection: TypeAlias = int | np.integer[Any] | str | Tpsa | ComplexTpsa
     DerivativeSpec: TypeAlias = DerivativeDirection | tuple[DerivativeDirection, int]

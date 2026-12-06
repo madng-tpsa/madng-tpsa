@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from typing import Any, Self
 
     from ._typing import (
+        BasisTransformation,
         DerivativeGroup,
         DerivativeSpec,
         MapSeriesT,
@@ -1113,6 +1114,57 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         )
 
         return left._compose_native(right.size + right.num_params, right.pointer_array_with_params)
+
+    def change_basis(
+        self,
+        transformations: Mapping[str, BasisTransformation],
+        *,
+        names: Mapping[str, str] | None = None,
+    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
+        """Simultaneously re-express all components in new coordinates.
+
+        Each mapping entry defines an old coordinate as a callable of new
+        coordinates. Required argument names are interpreted as coordinate
+        names. A defaulted argument receives a coordinate if its name exists
+        in the new descriptor; otherwise its default is used. Untransformed
+        coordinates retain their names and identity substitutions.
+
+        A transformed slot inherits its original variable/parameter status,
+        position and exponent cap. Its new name is inferred if precisely one
+        required argument is not an untransformed coordinate. Otherwise pass
+        ``names={old_name: new_name}`` for that slot. Names must be unique;
+        variadic callables are not supported. The number of coordinates and
+        descriptor order limits are unchanged. Callables receive independent
+        full-order real TPSAs and may return real or complex TPSAs on the new
+        descriptor, or numerical scalars. Complex results promote the tensor.
+
+        The output has the same shape and concrete built-in container type,
+        with independent coefficient allocations for every logical slot, even
+        for views, repeated references, or an empty transformation. Descriptors
+        may be interned. Nonempty transformations compute to descriptor order;
+        previously discarded input coefficients cannot be recovered. An empty
+        transformation is equivalent to ``copy()``.
+
+        This is a substitution of inputs, not a conjugation of maps or a
+        transformation of vector components. Invertibility and symplecticity
+        are not checked. Nonzero constant terms can make unknown higher-order
+        input terms contribute at lower order; only the stored polynomial is
+        transformed. Mixing coordinates with different caps can likewise lose
+        terms under the inherited truncation rules.
+
+        Examples
+        --------
+        >>> d = Descriptor(('x', 'y'), order=4)
+        >>> x, y = d.vars()
+        >>> t = TpsaTensor([x**2, x*y])
+        >>> new_t = t.change_basis(
+        ...     {'x': lambda u, v: u + v, 'y': lambda u, v: u - v},
+        ...     names={'x': 'u', 'y': 'v'},
+        ... )
+        """
+        from ._basis import change_basis
+
+        return change_basis(self, transformations, names=names)
 
     def substitute(
         self,
