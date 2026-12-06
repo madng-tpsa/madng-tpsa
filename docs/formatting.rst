@@ -30,6 +30,53 @@ It does not require IPython. A compatible frontend such as Jupyter renders
 the expression; in a terminal, use ``print(tensor.format(style='math'))``
 to inspect the raw LaTeX (also accessible through the ``data`` property).
 
+Coefficient precision
+---------------------
+
+The keyword ``coeff_spec`` accepts a Python floating-point format specifier,
+for example ``'.5g'`` for five significant digits, ``'.4f'`` for four decimal
+places, or ``'.8e'`` for scientific notation. It can be passed to scalar and
+tensor ``format()`` methods and ``format_polynomial()``. By default the
+formatter chooses its usual style-specific representation.
+
+.. code-block:: python
+
+   from madng_tpsa import Descriptor
+
+   d = Descriptor(('x',), order=4)
+   x = d.var('x')
+   f = 1.23456789 + 12345.6789*x**2
+   print(f.format(coeff_spec='.8g'))
+   print(f.format('table', coeff_spec='.4e'))
+   print(f.format('code', coeff_spec='.6g'))
+
+This controls display only: the native coefficients are not rounded or
+changed. The separate ``tol`` and ``max_terms`` options determine which
+terms are shown, not the precision with which they are displayed.
+
+Action and momentum notation
+----------------------------
+
+Labels ``Jx``, ``Jy`` and ``Js`` are displayed as actions with subscripts.
+The usual momentum labels (for example ``px`` and ``pzeta``) are also
+recognised. For additional momentum-like names, supply ``force_momenta``
+as a tuple of full descriptor labels. The first character becomes the base
+symbol and the remainder is formatted as a subscript.
+
+.. code-block:: python
+
+   d = Descriptor(('Jx', 'pkin', 'pzeta'), order=3)
+   jx, pkin, pzeta = d.vars()
+   f = jx + pkin*pzeta
+   print(f.format(force_momenta=('pkin',)))
+   print(f.format('math', force_momenta=('pkin',)))
+   print(f.format('code'))  # literal labels Jx, pkin, pzeta
+
+``force_momenta`` applies to Unicode, LaTeX and coefficient-table labels.
+Do not pass it with ``style='code'`` (a warning is issued). Forced momentum
+names must contain at least two characters. All names remain unchanged in
+the descriptor.
+
 Phasor coordinates
 ------------------
 

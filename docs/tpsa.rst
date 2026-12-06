@@ -104,7 +104,54 @@ Order operations
    #       (0, 0, 0, 1): 1.0})
 
 ``truncation_order`` is the allocated order; ``degree`` is the highest order
-currently populated by a non-zero coefficient.
+currently populated by a non-zero coefficient. The descriptor's ``order``
+is the maximum order of its algebra, not necessarily the active order of
+an individual TPSA. Composition and basis changes preserve the active
+order by default; see :ref:`composition-order`.
+
+Numerical evaluation
+--------------------
+
+A scalar TPSA can be evaluated directly, without wrapping it in a tensor.
+The last axis of each argument contains coordinates in descriptor order;
+leading axes broadcast together. Omitted variable or parameter groups are
+set to zero.
+
+.. code-block:: python
+
+   from madng_tpsa import Descriptor
+
+   d = Descriptor(('x',), order=4, param_names=('k',), param_order=2)
+   x = d.var('x')
+   k = d.param('k')
+   f = x**2 + k*x
+   assert f.evaluate([2], [3]) == 10.
+   assert f.evaluate([2]) == 4.
+   print(f.evaluate([[1], [2], [3]], [3]))  # [ 4. 10. 18.]
+
+One point returns a Python float or complex; a batch returns a NumPy array
+with the broadcast batch shape. See :ref:`batched-evaluation` for more
+examples, including complex inputs and evaluation on independent grids.
+
+Changing coordinates
+--------------------
+
+Use ``change_basis()`` to replace a coordinate by a callable in new
+coordinates and construct the corresponding descriptor automatically:
+
+.. code-block:: python
+
+   d = Descriptor(('x',), order=6)
+   x = d.var('x')
+   f = (x**2).truncate(2)
+   a = f.change_basis({'x': lambda u: u + u**2})
+   b = f.change_basis({'x': lambda u: u + u**2}, full_order=True)
+   assert a.truncation_order == 2
+   assert b.truncation_order == 6
+
+The new TPSAs have their own coefficient storage. See :ref:`coordinate-basis`
+for multidimensional transformations, parameters, complex promotion, and the
+rules for inferring coordinate names and preserving truncation order.
 
 Poisson brackets
 ----------------
@@ -127,8 +174,11 @@ Formatting
    f.format('code')
    f.format('math')
    f.format('table')
+   f.format(coeff_spec='.8g')
 
-``'math'`` returns an ``IPython.display.Math`` object intended for notebooks.
+``'math'`` returns a ``LatexExpression`` with rich-display support for
+notebooks (and raw LaTeX in a terminal). See :doc:`formatting` for coefficient
+precision, action and phasor notation, and display options.
 
 API reference
 -------------

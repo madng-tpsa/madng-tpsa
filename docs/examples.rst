@@ -53,3 +53,20 @@ logarithms, and distinguishes them from Hamiltonian generators.
 
 .. literalinclude:: ../examples/07_log_fgrad_validation.py
    :language: python
+
+``08_coordinate_changes.py`` demonstrates nonlinear basis changes,
+multidimensional transformations, real-to-complex promotion, independent
+coefficient storage, and the default versus full-order composition policy.
+It also includes a momentum-dependent tune example and coefficient formatting.
+See :ref:`coordinate-basis` and :ref:`composition-order`.
+
+.. literalinclude:: ../examples/08_coordinate_changes.py
+   :language: python
+
+``09_batched_evaluation.py`` demonstrates numerical evaluation of scalars,
+tensors and maps, broadcasting independent grids of coordinates and parameters,
+complex evaluation, and non-contiguous tensor views.
+See :ref:`batched-evaluation`.
+
+.. literalinclude:: ../examples/09_batched_evaluation.py
+   :language: python

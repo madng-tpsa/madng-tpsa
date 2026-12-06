@@ -268,13 +268,121 @@ Tensor ``+``, ``-``, scalar ``*`` and scalar ``/`` are
 componentwise operations.
 
 
+.. _batched-evaluation:
+
+Numerical evaluation and broadcasting
+-------------------------------------
+
+``evaluate(var_values=None, param_values=None)`` returns a new NumPy array
+containing the numerical values of the stored polynomials. The last axis of
+each input contains the variables or parameters, respectively, in descriptor
+order. The preceding axes are batch axes and are broadcast together using
+NumPy rules. Omitting either group sets all its coordinates to zero.
+
+For a tensor with shape ``S`` and broadcast batch shape ``B``, the result
+has shape ``B + S``. A single point has no batch axes and therefore returns
+an array of shape ``S``. A scalar TPSA instead returns a Python float or
+complex for one point, and an array of shape ``B`` for a batch. For a single
+coordinate, still supply a last axis of length one, not a bare number.
+
+.. code-block:: python
+
+   import numpy as np
+   from madng_tpsa import Descriptor, TpsaTensor
+
+   d = Descriptor(('x', 'p'), order=4, param_names=('k',), param_order=2)
+   x, p = d.vars()
+   k = d.param('k')
+   t = TpsaTensor([x + k, x*p])
+
+   t.evaluate([1, 2], [5])                  # array([6., 2.])
+   t.evaluate([[1, 2], [3, 4]], [5])        # shape (2, 2)
+   t.evaluate([1, 2], [[5], [6], [7]])     # shape (3, 2)
+
+   # Independent grids: 2 phase-space points and 3 parameter settings.
+   points = np.array([[1., 2.], [3., 4.]])[:, None, :]  # (2, 1, 2)
+   knobs = np.array([5., 6., 7.])[None, :, None]        # (1, 3, 1)
+   values = t.evaluate(points, knobs)                 # (2, 3, 2)
+   assert values.shape == (2, 3, 2)
+   assert np.allclose(values[1, 2], [10., 12.])
+
+Tensor views are evaluated in logical component order, including transposed
+or negatively strided views. Empty batches return empty arrays with the
+corresponding shape. Complex inputs with nonzero imaginary parts temporarily
+promote real TPSAs or tensors, issuing a ``UserWarning``; use ``to_complex()``
+for tensors (or ``ComplexTpsa.from_tpsa()`` for scalars) to request this
+explicitly. Real TPSAs evaluated at real-valued points return real results.
+Neither the original coefficients nor the underlying tensor storage changes.
+
+Evaluation uses only the stored Taylor polynomial, not the underlying function
+from which it was derived. It does not impose a validity radius or estimate
+truncation error. For symbolic results use ``substitute()`` instead.
+
+.. _composition-order:
+
+Truncation order in composition and substitution
+------------------------------------------------
+
+The descriptor's ``order`` is the maximum total order available in the
+algebra. An individual TPSA's ``truncation_order`` is its active allocation
+order, and its ``degree`` is the highest order with a nonzero coefficient.
+These are distinct: a polynomial with degree two may still be allocated at
+order six. For tensors use ``truncation_orders`` to inspect the individual
+components; ``truncation_order`` requires a common allocation order.
+
+By default, ``compose()``, ``substitute()``, ``change_basis()`` and scalar
+``TpsaMap.pullback()`` retain each outer TPSA's active truncation order.
+The ``<<`` and ``>>`` operators use this same default. Pass the keyword-only
+``full_order=True`` to compute up to the common descriptor's order instead.
+The descriptor itself is not reduced when an output is truncated. Inner
+substitution polynomials are treated as stored polynomials: their active
+orders do not impose an additional cap on the output. This allows an exact
+first-order identity to be used without reducing the order of the outer TPSA.
+
+.. code-block:: python
+
+   from madng_tpsa import Descriptor, TpsaMap, TpsaTensor
+
+   d = Descriptor(('x',), order=6)
+   x = d.var('x')
+   f = (x**2).truncate(2)
+   g = TpsaMap([x + x**2])
+   t = TpsaTensor([f, (x**2).truncate(4)])
+
+   a = g.pullback(f)                     # x**2, order 2
+   b = g.pullback(f, full_order=True)    # x**2 + 2*x**3 + x**4, order 6
+   assert a.truncation_order == 2
+   assert b.truncation_order == 6
+   assert (f << g) == a
+   assert t.compose(g).flat[0] == a
+   assert t.substitute(x=x+x**2, full_order=True).flat[0] == b
+
+This distinguishes re-expressing a truncated Taylor jet from composing a
+known exact polynomial. If only the second-order jet of a function is known,
+new third- and fourth-order terms from composition are not in general the
+true Taylor coefficients of that function. ``full_order=True`` cannot
+recover omitted terms; it only computes higher-order contributions of the
+stored polynomial. Conversely, if the polynomial is known to be exact,
+these contributions can be useful.
+
+.. warning::
+
+   Even with the default order preservation, unknown terms of a truncated
+   outer polynomial may contribute to lower orders when the substitution
+   has a nonzero constant part. An inner polynomial that is itself an
+   incomplete Taylor jet can also limit the accuracy of the composition.
+   The library does not infer mathematical error bounds or validity orders
+   from either polynomial. Descriptor parameter and individual exponent
+   caps may cause additional truncation.
+
 Polynomial substitution
 -----------------------
 
-``substitute(var_subs=None, param_subs=None, /, **substitutions)`` simultaneously
-replaces descriptor variables and parameters in every tensor component. It
-returns a new tensor with the original shape and concrete built-in container
-type.
+``substitute(var_subs=None, param_subs=None, /, *, full_order=False,
+**substitutions)`` simultaneously replaces descriptor variables and parameters
+in every tensor component. It returns a new tensor with the original shape
+and concrete built-in container type. See :ref:`composition-order` for the
+order policy.
 
 The first two arguments are positional-only and refer to the input variables
 and parameters, respectively, not to the tensor's output components. Each
@@ -314,8 +422,10 @@ Substitutions are simultaneous, not sequential: both ``tensor.substitute(p=q,
 q=p)`` and ``tensor.substitute([p, q])`` exchange the two input coordinates.
 Non-``None`` positional groups cannot be combined with named substitutions
 (``TypeError``). Incorrect group lengths or array dimensions raise
-``ValueError``. The positional-only arguments leave all descriptor labels
-available for named substitution, even labels such as ``var_subs``.
+``ValueError``. The positional-only group arguments leave labels such as
+``var_subs`` and ``param_subs`` available for named substitution. The keyword
+``full_order`` is reserved for the order policy; use positional substitution
+if a descriptor coordinate itself has that name.
 
 Substitution TPSAs must have the same set of variable labels as the original
 descriptor; different label ordering is supported. Compatible descriptors are
@@ -331,8 +441,92 @@ remove parameters that are no longer needed.
 
 All results remain subject to the common descriptor's truncation limits.
 Calling ``substitute()`` or ``substitute(None, None)`` returns an independent
-copy. Broadcasting over an empty group (for example, a descriptor without
-parameters) is a no-op. An empty sequence is valid only for an empty group.
+copy by default; ``full_order=True`` expands the allocations to descriptor
+order without adding any previously missing coefficients. Broadcasting over
+an empty group (for example, a descriptor without parameters) is a no-op.
+An empty sequence is valid only for an empty group.
+
+.. _coordinate-basis:
+
+Changing coordinates and parameters
+-----------------------------------
+
+``change_basis(transformations, *, names=None, full_order=False)`` expresses
+an existing polynomial in new coordinates. Unlike ordinary substitution, it
+constructs a descriptor with the new coordinate labels. Each mapping key is
+an old variable or parameter name, and its callable describes that old
+coordinate **as a function of the new coordinates**, not the reverse.
+
+For example, to express a polynomial in ``x = u + u**2``:
+
+.. code-block:: python
+
+   from madng_tpsa import Descriptor
+
+   d = Descriptor(('x',), order=4)
+   x = d.var('x')
+   f = x**2
+   transformed = f.change_basis({'x': lambda u: u + u**2})
+   assert transformed.descriptor.var_names == ('u',)
+   print(transformed.format())  # u² + 2·u³ + u⁴
+
+The callable's argument names are inspected before it is evaluated, so the
+new variable ``u`` need not be defined in the caller's scope. Named functions
+and lambdas both work. Arguments whose names correspond to unchanged
+coordinates receive their identity TPSAs. An optional argument whose name
+is not a new coordinate keeps its Python default value. Variadic callables
+(``*args`` or ``**kwargs``) are not supported.
+
+For a coupled transformation, the association between old and new slots may
+be ambiguous. Supply ``names`` explicitly in that case:
+
+.. code-block:: python
+
+   d = Descriptor(('x', 'y'), order=4)
+   x, y = d.vars()
+   f = x**2 + 3*x*y + y**2
+   transformed = f.change_basis(
+       {'x': lambda u, v: u + v, 'y': lambda u, v: u - v},
+       names={'x': 'u', 'y': 'v'},
+   )
+   u, v = transformed.descriptor.vars()
+   assert transformed.is_close(5*u**2 - v**2)
+
+Untransformed slots retain their labels and act as identities. New labels
+must be unique. For each transformed slot, if exactly one required callable
+argument is not an unchanged coordinate, its name is inferred automatically;
+otherwise the corresponding entry in ``names`` is required. Each slot
+retains its position, variable/parameter status and individual exponent cap.
+The number of variables and parameters and the descriptor's total and
+parameter order limits are unchanged. Mixing coordinates with different caps
+can therefore discard terms under the inherited truncation rules.
+
+Callables receive independently allocated, full-order real TPSAs. They may
+return numerical scalars or real/complex TPSAs on the new descriptor. Complex
+results promote the entire tensor to complex storage. The transformations
+are simultaneous; one callback's result is not fed into another. The active
+output order follows :ref:`composition-order`.
+
+Scalar TPSAs, tensors, vectors, vector fields and maps all support this API.
+The result has independent coefficient allocations for every logical slot,
+including repeated references and non-contiguous views; the original
+coefficients and storage are not changed. Equivalent descriptors may be
+interned. An empty transformation is a copy by default and expands
+allocations when ``full_order=True``.
+
+.. important::
+
+   ``change_basis()`` substitutes **inputs only**. For a map ``M`` and a
+   coordinate transformation ``X`` from new to old coordinates, the operation
+   computes ``M`` composed with ``X`` (with the new descriptor labels), not
+   the conjugated map ``X^{-1} << M << X``. Vector components likewise are
+   not transformed by the Jacobian of the coordinate change. Neither
+   invertibility nor symplecticity is checked. A complex coordinate change
+   does not automatically change the Poisson pair factors; see
+   :doc:`tpsa_vector_field`.
+
+For a nonlinear momentum reparametrisation and heterogeneous tensor orders,
+see ``examples/08_coordinate_changes.py``.
 
 
 Strided views and tensor contractions

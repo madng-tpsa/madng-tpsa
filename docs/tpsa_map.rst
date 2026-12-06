@@ -127,6 +127,14 @@ Descriptor parameters are automatically carried through substitution unchanged:
    observable = q**2 + p
    transformed = right.pullback(observable)  # observable composed with right
 
+Each output retains the corresponding outer polynomial's active truncation
+order by default, including scalar pullbacks. Use
+``left.compose(right, full_order=True)`` or
+``right.pullback(observable, full_order=True)`` for composition through the
+common descriptor's order. Both composition operators use the default;
+see :ref:`composition-order` for the distinction between an exact polynomial
+and a truncated Taylor jet. The inner map is treated as a stored polynomial.
+
 To explicitly substitute variables or parameters, use the inherited
 :meth:`~madng_tpsa.tensor.TpsaTensor.substitute` method. Supply whole input
 groups positionally, or use names for individual inputs:
@@ -146,6 +154,11 @@ groups positionally, or use names for individual inputs:
 Scalar substitutions represent constant input polynomials, not offsets from
 identity coordinates. This differs from the scalar convention of the
 ``TpsaMap`` constructor. See :doc:`tpsa_tensor` for the general semantics.
+
+``change_basis()`` also preserves the map container type and constructs a
+new labelled descriptor, but acts on the input coordinates only. It does
+not implement map conjugation. See :ref:`coordinate-basis` for the full API.
+The result has independent coefficient storage.
 
 Translation shifts the **inputs** rather than adding to the outputs. Native
 MAD-NG translation is used for parameter-free descriptors; with parameters,

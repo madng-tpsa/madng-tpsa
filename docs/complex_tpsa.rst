@@ -17,7 +17,11 @@ counterpart of :class:`~madng_tpsa.tpsa.Tpsa`.
 Mixed real/complex operations promote their result when required.
 
 Complex TPSAs support the same coefficient, calculus, parameter-gradient,
-Poisson-bracket, and order-manipulation concepts as real TPSAs.
+Poisson-bracket, and order-manipulation concepts as real TPSAs. They also
+support scalar and batched numerical evaluation (:ref:`batched-evaluation`)
+and callable coordinate transformations (:ref:`coordinate-basis`). Basis
+changes preserve the active truncation order by default and may promote
+real inputs to complex results.
 
 A useful application is the complex phasor representation used in nonlinear
 normal-form calculations.
