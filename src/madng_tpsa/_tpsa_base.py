@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import DTypeLike
 
-    from ._typing import BasisTransformation, DerivativeDirection
+    from ._typing import BasisTransformation, DerivativeDirection, Nested, Scalar
     from .complex_tpsa import ComplexTpsa
     from .formatting import FormatStringStyle, FormatStyle, LatexExpression, PrintableTable
     from .tpsa import Tpsa
@@ -169,6 +169,36 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
             coeff_dict[monomial] = cls._from_json_friendly_coefficient(coefficient)
         instance.update(coeff_dict)
         return instance
+
+    def evaluate(
+        self,
+        var_values: Nested[Scalar] | None = None,
+        param_values: Nested[Scalar] | None = None,
+    ) -> float | complex | np.ndarray:
+        """Evaluate the stored polynomial at one or more numerical points.
+
+        The last axis of each input contains its descriptor variables or
+        parameters, in descriptor order. Leading axes are broadcast together.
+        An omitted group is evaluated at zero. For one point, return a Python
+        float or complex; for a batch, return an array with the broadcast shape.
+        Complex inputs promote a real series temporarily, with a warning.
+        Neither evaluation nor promotion changes the original series.
+
+        Examples
+        --------
+        >>> d = Descriptor(('x',), order=4, param_names=('k',), param_order=2)
+        >>> x = d.var('x')
+        >>> k = d.param('k')
+        >>> f = x**2 + k * x
+        >>> f.evaluate([2], [3])
+        10.0
+        >>> f.evaluate([[1], [2], [3]], [3])
+        array([ 4., 10., 18.])
+        """
+        from ._evaluation import evaluate
+
+        result = evaluate(self, var_values, param_values)
+        return result.item() if result.ndim == 0 else result
 
     def change_basis(
         self,

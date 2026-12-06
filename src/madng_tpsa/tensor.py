@@ -43,7 +43,6 @@ if TYPE_CHECKING:
 from math import prod
 from operator import index
 from string import ascii_letters
-from warnings import warn
 
 import numpy as np
 
@@ -1041,58 +1040,35 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
     def evaluate(
         self,
-        var_values: Sequence[Scalar] | np.ndarray,
-        param_values: Sequence[Scalar] | np.ndarray | None = None,
+        var_values: Nested[Scalar] | None = None,
+        param_values: Nested[Scalar] | None = None,
     ) -> np.ndarray:
-        """Evaluate the map at numerical values."""
-        parameter_values: tuple[Scalar, ...] = (
-            (0.0,) * self.num_params if param_values is None else tuple(param_values)
-        )
-        if len(parameter_values) != self.num_params:
-            err_mess = f'Expected {self.num_params} parameter values, got {len(parameter_values)}'
-            raise ValueError(err_mess)
-        if len(var_values) != self.num_vars:
-            err_mess = f'Expected {self.num_vars} variable values, got {len(var_values)}'
-            raise ValueError(err_mess)
+        """Evaluate all components at one or more numerical points.
 
-        point = (*var_values, *parameter_values)
-        if not self.is_complex and any(complex(vv).imag != 0 for vv in point):
-            self = self.to_complex()
-            warn_mess = (
-                'Assigning complex values to a real TpsaTensor. '
-                'Used a temporary complex tensor for evaluation.'
-            )
-            warn(warn_mess, UserWarning, stacklevel=2)
+        Inputs have shapes ``(..., num_vars)`` and ``(..., num_params)``;
+        their last axes follow descriptor order. The leading axes broadcast
+        according to NumPy rules. Omitted groups are set to zero. The result
+        has shape ``broadcast_shape + self.shape``; a single point therefore
+        retains the original tensor shape. The result is a new numeric array.
 
-        if self.is_complex:
-            in_array = ffi.new('double _Complex[]', [complex(value) for value in point])
-            out_array = ffi.new('double _Complex[]', self.size)
-        else:
-            in_array = ffi.new('double[]', [complex(value).real for value in point])
-            out_array = ffi.new('double[]', self.size)
+        Complex inputs with nonzero imaginary parts temporarily promote a real
+        tensor, with a warning. The original tensor and its views are unchanged.
+        Each point and component block uses MAD-NG's existing protected
+        evaluation routine, writing directly into the NumPy result buffer.
 
-        # MAD-NG's map_eval enforces an exact length (num_vars) so we batch the call
-        pointers = self.pointer_array
-        batch_size = self.num_vars
-        for start in range(0, self.size, batch_size):
-            count = min(batch_size, self.size - start)
-            args = (
-                count,
-                pointers[start : start + count],
-                len(point),
-                in_array,
-                ffi.addressof(out_array, start),
-            )
-            if self.is_complex:
-                status = lib.madng_ctpsa_protected_map_eval_call(lib.mad_ctpsa_eval, *args)
-            else:
-                status = lib.madng_tpsa_protected_map_eval_call(lib.mad_tpsa_eval, *args)
-            if status:
-                self.flat[0]._raise_mad_error()
+        Examples
+        --------
+        >>> d = Descriptor(('x', 'p'), order=4, param_names=('k',), param_order=2)
+        >>> x, p = d.vars()
+        >>> k = d.param('k')
+        >>> t = TpsaTensor([x + k, x * p])
+        >>> t.evaluate([[1, 2], [3, 4]], [5])
+        array([[ 6.,  2.],
+               [ 8., 12.]])
+        """
+        from ._evaluation import evaluate
 
-        if self.is_complex:
-            return np.asarray([complex(vv) for vv in out_array]).reshape(self.shape)
-        return np.asarray([float(vv) for vv in out_array]).reshape(self.shape)
+        return evaluate(self, var_values, param_values)
 
     def compose(self, other: TpsaMap[MapSeriesT]) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
         """Return the composition ``self ∘ other``.
