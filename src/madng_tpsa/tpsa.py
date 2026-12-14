@@ -24,7 +24,7 @@ import numpy as np
 from . import _cffi
 from ._cffi import ffi, lib
 from ._poisson import normalise_pair_factors
-from ._tpsa_base import _JsonCoefficient, _TpsaBase
+from ._tpsa_base import _TpsaBase
 from .descriptor import Descriptor
 from .errors import TpsaError
 
@@ -426,19 +426,6 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if status:
             self._raise_mad_error()
         return first, second
-
-    @staticmethod
-    def _to_json_friendly_coefficient(value: float) -> float:
-        """Convert a coefficient to a JSON-friendly format."""
-        return value
-
-    @staticmethod
-    def _from_json_friendly_coefficient(value: _JsonCoefficient) -> float:
-        """Convert a JSON-friendly coefficient back to its internal format."""
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            err_mess = 'Expected a real coefficient.'
-            raise ValueError(err_mess)
-        return value
 
     def equals(self, other: Tpsa, tol: SupportsFloat = 0.0) -> bool:
         """Return whether this series and ``other`` have matching coefficients."""

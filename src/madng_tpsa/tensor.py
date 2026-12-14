@@ -40,14 +40,17 @@ if TYPE_CHECKING:
     from .formatting import FormatStringStyle, FormatStyle, LatexExpression, PrintableTable
     from .map import TpsaMap
 
+import json
 from math import prod
 from operator import index
+from pathlib import Path
 from string import ascii_letters
 
 import numpy as np
 
 from ._cffi import ffi, lib
 from ._derivatives import resolve_derivative_orders
+from ._json import TpsaJSONDecoder, TpsaJSONEncoder
 from .complex_tpsa import ComplexTpsa
 from .descriptor import Descriptor
 from .formatting import _format_tensor, format_polynomial
@@ -421,7 +424,7 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
     def to_dict(self, tol: float = 1e-14) -> dict[str, Any]:
         """Return a dictionary representation of a TpsaTensor."""
-        dct = {
+        dct: dict[str, Any] = {
             '__class__': type(self).__name__,
             'descriptor': self.descriptor.to_dict(),
             'shape': self.shape,
@@ -433,6 +436,26 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             flat.append(tpsa_dct)
         dct['flat'] = flat
         return dct
+
+    @classmethod
+    def from_json(cls, file: str | Path) -> Self:
+        """Load a TPSA tensor from a JSON file or string."""
+        try:
+            with Path(file).open('r') as fp:
+                dct = json.load(fp, cls=TpsaJSONDecoder)
+        except (OSError, FileNotFoundError) as e:
+            if isinstance(file, Path):
+                raise e
+            dct = json.loads(file, cls=TpsaJSONDecoder)
+        return cls.from_dict(dct=dct)
+
+    def to_json(self, *, file: str | Path | None = None, tol: float = 1e-14) -> str:
+        """Store to a JSON file if specified. Return a JSON string representation of the TPSA."""
+        dct = self.to_dict(tol=tol)
+        if file is not None:
+            with Path(file).open('w') as fp:
+                json.dump(dct, fp, cls=TpsaJSONEncoder)
+        return json.dumps(dct, cls=TpsaJSONEncoder)
 
     def copy(self) -> Self:
         """Return independent storage and an independent TPSA for each slot.

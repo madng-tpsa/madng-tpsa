@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Generic, Literal, TypeAlias, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Generic, Literal, TypeVar, cast, overload
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -19,18 +19,19 @@ import json
 import operator
 from abc import ABC, abstractmethod
 from numbers import Integral
+from pathlib import Path
 
 import numpy as np
 import scipy.special
 
 from ._cffi import ffi, lib
+from ._json import TpsaJSONDecoder, TpsaJSONEncoder
 from .descriptor import Descriptor
 from .errors import TpsaError
 from .formatting import format_polynomial
 
 _Coefficient = TypeVar('_Coefficient')
 _InputCoefficient = TypeVar('_InputCoefficient')
-_JsonCoefficient: TypeAlias = float | list[float]
 
 
 def _match_labels(
@@ -112,18 +113,22 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
     def __init__(self, descriptor: Descriptor, truncation_order: int | None = None) -> None:
         """Initialize the TPSA object with a descriptor and an optional truncation order."""
 
-    def to_dict(self, *, store_descriptor: bool = True, tol: float = 1e-14) -> dict[str, Any]:
+    def to_dict(
+        self, *, store_descriptor: bool = True, tol: float = 1e-14
+    ) -> dict[str | tuple[int, ...], Any]:
         """Return a dictionary representation of the TPSA series."""
-        dct = {'__class__': self.__class__.__name__}
+        dct: dict[str | tuple[int, ...], Any] = {'__class__': self.__class__.__name__}
         if store_descriptor:
             dct['descriptor'] = self.descriptor.to_dict()
         dct['truncation_order'] = self.truncation_order
         for mon, coeff in self.monomial_coeffs(tol=tol).items():
-            dct[json.dumps(mon)] = self._to_json_friendly_coefficient(coeff)
+            dct[mon] = coeff
         return dct
 
     @classmethod
-    def from_dict(cls, dct: dict[str, Any], descriptor: Descriptor | None = None) -> Self:
+    def from_dict(
+        cls, dct: dict[str | tuple[int, ...], Any], descriptor: Descriptor | None = None
+    ) -> Self:
         """Instantiate a Tpsa from a dictionary representation."""
         class_name = dct.get('__class__')
         if cls.__name__ != class_name:
@@ -150,25 +155,41 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         instance = cls(descriptor=descriptor, truncation_order=truncation_order)
         instance.clear()
         coeff_dict: dict[tuple[int, ...], _InputCoefficient] = {}
-        for monomial_json, coefficient in dct.items():
-            if monomial_json in ('__class__', 'descriptor', 'truncation_order'):
+        for monomial, coefficient in dct.items():
+            if monomial in ('__class__', 'descriptor', 'truncation_order'):
                 continue
-            try:
-                monomial = json.loads(monomial_json)
-            except json.JSONDecodeError as e:
-                err_mess = f'Unknown key: {monomial_json}'
-                raise ValueError(err_mess) from e
-            if not descriptor.is_valid_monomial(monomial):
+            if not isinstance(monomial, tuple) or not descriptor.is_valid_monomial(monomial):
                 err_mess = f'Invalid monomial: {monomial}'
                 raise ValueError(err_mess)
-            monomial = tuple(monomial)
             dim = descriptor.num_vars + descriptor.num_params
             if not all(tt >= 0 for tt in monomial) or len(monomial) != dim:
                 err_mess = f'Invalid monomial: {monomial}'
                 raise ValueError(err_mess)
-            coeff_dict[monomial] = cls._from_json_friendly_coefficient(coefficient)
+            coeff_dict[monomial] = coefficient
         instance.update(coeff_dict)
         return instance
+
+    def to_json(
+        self, *, file: str | Path | None = None, store_descriptor: bool = True, tol: float = 1e-14
+    ) -> str:
+        """Store to a JSON file if specified. Return a JSON string representation of the TPSA."""
+        dct = self.to_dict(store_descriptor=store_descriptor, tol=tol)
+        if file is not None:
+            with Path(file).open('w') as fp:
+                json.dump(dct, fp, cls=TpsaJSONEncoder)
+        return json.dumps(dct, cls=TpsaJSONEncoder)
+
+    @classmethod
+    def from_json(cls, file: str | Path, descriptor: Descriptor | None = None) -> Self:
+        """Load a TPSA series from a JSON file or string."""
+        try:
+            with Path(file).open('r') as fp:
+                dct = json.load(fp, cls=TpsaJSONDecoder)
+        except (OSError, FileNotFoundError) as e:
+            if isinstance(file, Path):
+                raise e
+            dct = json.loads(file, cls=TpsaJSONDecoder)
+        return cls.from_dict(dct=dct, descriptor=descriptor)
 
     def evaluate(
         self,
@@ -434,16 +455,6 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
     @abstractmethod
     def _derivative_from_orders(self, orders: tuple[int, ...]) -> Self:
         """Differentiate using an already validated exponent vector."""
-
-    @staticmethod
-    @abstractmethod
-    def _to_json_friendly_coefficient(value: _Coefficient) -> _JsonCoefficient:
-        """Convert a coefficient to a JSON-friendly format."""
-
-    @staticmethod
-    @abstractmethod
-    def _from_json_friendly_coefficient(value: _JsonCoefficient) -> _InputCoefficient:
-        """Convert a JSON-friendly coefficient back to its internal format."""
 
     def __getitem__(self, monomial: Iterable[int]) -> _Coefficient:
         return self.get(monomial)

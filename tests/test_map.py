@@ -7,7 +7,6 @@ coordinate-space extension, and label-aware descriptor conversion.
 
 from __future__ import annotations
 
-import json
 from typing import Any, cast
 
 import numpy as np
@@ -195,8 +194,17 @@ def test_to_complex_keeps_map_type_and_is_independent() -> None:
 def test_serialise_round_trip_preserves_coordinates_and_parameter() -> None:
     d = _descriptor(param_names=True)
     m = TpsaMap(d, maptest_x=d.var('maptest_x') + d.param('maptest_k'))
-    data = json.loads(json.dumps(m.to_dict(tol=0)))
+    data = m.to_dict(tol=0)
     recreated = TpsaMap.from_dict(data)
+
+    assert isinstance(recreated, TpsaMap)
+    assert recreated.descriptor is d
+    assert recreated.component_names == d.var_names
+    np.testing.assert_allclose(recreated.evaluate((3, 4), param_values=(5,)), (8, 4))
+    assert all(a is not b for a, b in zip(m.flat, recreated.flat, strict=True))
+
+    data = m.to_json(tol=0)
+    recreated = TpsaMap.from_json(data)
 
     assert isinstance(recreated, TpsaMap)
     assert recreated.descriptor is d

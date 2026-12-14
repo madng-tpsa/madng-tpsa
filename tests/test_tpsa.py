@@ -1,7 +1,6 @@
 """Tests for TPSA series."""
 
 import gc
-import json
 import math
 import weakref
 
@@ -329,14 +328,14 @@ def test_to_dict_uses_monomial_coeffs():
         '__class__': 'Tpsa',
         'descriptor': d.to_dict(),
         'truncation_order': 2,
-        '[0, 1]': 1.0,
+        (0, 1): 1.0,
     }
     assert t.to_dict(tol=1e-30) == {
         '__class__': 'Tpsa',
         'descriptor': d.to_dict(),
         'truncation_order': 2,
-        '[1, 0]': 1e-20,
-        '[0, 1]': 1.0,
+        (1, 0): 1e-20,
+        (0, 1): 1.0,
     }
 
 
@@ -350,8 +349,8 @@ def test_from_dict_replaces_coefficients_and_round_trips():
     restored = madng_tpsa.Tpsa.from_dict(original.to_dict())
     assert restored == original
 
-    dct = {'__class__': 'Tpsa', 'descriptor': d.to_dict(), 'truncation_order': 2, '[0, 1]': 4.0}
-    restored = madng_tpsa.Tpsa.from_dict(dct)
+    dct = {'__class__': 'Tpsa', 'descriptor': d.to_dict(), 'truncation_order': 2, (0, 1): 4.0}
+    restored = madng_tpsa.Tpsa.from_dict(dct)  # type: ignore
     assert restored.to_dict() == dct
     assert restored.const_part == 0.0
     assert restored.get((1, 0)) == 0.0
@@ -364,8 +363,8 @@ def test_json_round_trip():
     original.set((1, 0), 2.0)
     original.set((0, 2), -3.0)
 
-    encoded = json.dumps(original.to_dict())
-    restored = madng_tpsa.Tpsa.from_dict(json.loads(encoded))
+    encoded = original.to_json()
+    restored = madng_tpsa.Tpsa.from_json(encoded)
 
     assert restored == original
     assert restored.to_dict() == original.to_dict()

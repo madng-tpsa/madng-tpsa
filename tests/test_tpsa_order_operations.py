@@ -1,5 +1,3 @@
-import json
-
 import numpy as np
 import pytest
 
@@ -12,7 +10,7 @@ def polynomial(request):
     descriptor = madng_tpsa.Descriptor(2, 4)
 
     if request.param == 'complex':
-        coefficients = {
+        coefficients_complex = {
             (0, 0): 1 + 2j,
             (1, 0): 2 - 1j,
             (1, 1): 3 + 4j,
@@ -24,10 +22,10 @@ def polynomial(request):
                 '__class__': 'ComplexTpsa',
                 'descriptor': descriptor.to_dict(),
                 'truncation_order': 4,
-                **{json.dumps(k): [v.real, v.imag] for k, v in coefficients.items()},
+                **coefficients_complex,
             }
         )
-        return tpsa, coefficients
+        return tpsa, coefficients_complex
 
     coefficients_real = {
         (0, 0): 1.0,
@@ -41,7 +39,7 @@ def polynomial(request):
             '__class__': 'Tpsa',
             'descriptor': descriptor.to_dict(),
             'truncation_order': 4,
-            **{json.dumps(k): v for k, v in coefficients_real.items()},
+            **coefficients_real,
         }
     )
     return tpsa, coefficients_real

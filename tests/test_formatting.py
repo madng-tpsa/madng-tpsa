@@ -28,9 +28,9 @@ def _polynomial():
             '__class__': 'Tpsa',
             'descriptor': desc.to_dict(),
             'truncation_order': desc.order,
-            '[0, 0]': -6.0,
-            '[1, 0]': 2.0,
-            '[0, 2]': 3.0,
+            (0, 0): -6.0,
+            (1, 0): 2.0,
+            (0, 2): 3.0,
         }
     )
 

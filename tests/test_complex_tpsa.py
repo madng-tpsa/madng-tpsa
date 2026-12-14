@@ -1,6 +1,5 @@
 """Tests for complex TPSA series."""
 
-import json
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast
 
@@ -140,6 +139,20 @@ def test_complex_raise_ambiguous_labelled_descriptors():
         lib.mad_ctpsa_del(ptr)
 
 
+def test_dict_round_trip():
+    d = madng_tpsa.Descriptor(2, 2)
+    original = d.complex_zero()
+    original.const_part = 1.5 + 0.2j
+    original.set((1, 0), 2.0 + 0j)
+    original.set((0, 2), -3.0 + 1.3j)
+
+    encoded = original.to_dict()
+    restored = madng_tpsa.ComplexTpsa.from_dict(encoded)
+
+    assert restored == original
+    assert restored.to_dict() == original.to_dict()
+
+
 def test_json_round_trip():
     d = madng_tpsa.Descriptor(2, 2)
     original = d.complex_zero()
@@ -147,8 +160,8 @@ def test_json_round_trip():
     original.set((1, 0), 2.0 + 0j)
     original.set((0, 2), -3.0 + 1.3j)
 
-    encoded = json.dumps(original.to_dict())
-    restored = madng_tpsa.ComplexTpsa.from_dict(json.loads(encoded))
+    encoded = original.to_json()
+    restored = madng_tpsa.ComplexTpsa.from_json(encoded)
 
     assert restored == original
     assert restored.to_dict() == original.to_dict()
