@@ -153,7 +153,6 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
             err_mess = 'Truncation order is missing in the dictionary'
             raise ValueError(err_mess)
         instance = cls(descriptor=descriptor, truncation_order=truncation_order)
-        instance.clear()
         coeff_dict: dict[tuple[int, ...], _InputCoefficient] = {}
         for monomial, coefficient in dct.items():
             if monomial in ('__class__', 'descriptor', 'truncation_order'):
