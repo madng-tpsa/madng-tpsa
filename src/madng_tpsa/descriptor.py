@@ -301,7 +301,15 @@ class Descriptor:
         )
 
     def union(self, other: Descriptor, *, restrict_order: bool = False) -> Descriptor:
-        """Create a common descriptor containing both variable sets."""
+        """Create a common descriptor containing both variable and parameter sets.
+
+        By default, use the larger global orders and the larger per-label
+        limits. With ``restrict_order=True``, use the smaller ones instead.
+        A label present in only one descriptor retains its own limit, and a
+        descriptor without parameters imposes no parameter-order restriction.
+        All individual limits are capped by the resulting global orders, and
+        the parameter order cannot exceed the total order.
+        """
         if not isinstance(other, Descriptor):
             err_mess = 'Expected another Descriptor'
             raise TypeError(err_mess)
@@ -314,22 +322,26 @@ class Descriptor:
         if overlap:
             err_mess = f'Labels cannot be both variables and parameters: {overlap}'
             raise ValueError(err_mess)
-        param_order = max(self.param_order, other.param_order)
-        if restrict_order:
-            order = min(self.order, other.order)
-            if self.param_order > 0 and other.param_order > 0:
-                param_order = min(self.param_order, other.param_order)
+        merge_order = min if restrict_order else max
+        order = merge_order(self.order, other.order)
+        if self.param_order > 0 and other.param_order > 0:
+            param_order = merge_order(self.param_order, other.param_order)
         else:
-            order = max(self.order, other.order)
+            param_order = max(self.param_order, other.param_order)
+        param_order = min(param_order, order)
+
         # Merge the limits for labels actually present in each descriptor.
         limits: dict[str, int] = {}
         for desc in (self, other):
             labels = (*desc.var_names, *desc.param_names)
             for name, limit in zip(labels, desc.max_orders, strict=True):
-                limits[name] = max(limits.get(name, 0), int(limit))
+                limits[name] = merge_order(limits.get(name, limit), limit)
 
-        max_orders = tuple(limits[name] for name in (*var_names, *param_names))
         defaults = (order,) * len(var_names) + (param_order,) * len(param_names)
+        max_orders = tuple(
+            min(limits[name], cap)
+            for name, cap in zip((*var_names, *param_names), defaults, strict=True)
+        )
 
         return type(self)(
             var_names=var_names,

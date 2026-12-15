@@ -145,3 +145,78 @@ def test_union_preserves_left_hand_order_on_native_collision():
 
     assert merged.var_names == ('reorder_x', 'reorder_y')
     assert merged.order == 14
+
+
+@pytest.mark.filterwarnings('error')
+@pytest.mark.parametrize(
+    'restrict_order, order, param_order, max_orders',
+    [
+        (False, 5, 4, (4, 2, 5, 4, 2, 3)),
+        (True, 3, 2, (1, 2, 3, 1, 2, 2)),
+    ],
+)
+def test_union_merges_and_caps_individual_orders(restrict_order, order, param_order, max_orders):
+    left = Descriptor(('x', 'y'), 3, param_names=('k', 'l'), param_order=2, max_orders=(1, 2, 1, 2))
+    right = Descriptor(
+        ('z', 'x'), 5, param_names=('h', 'k'), param_order=4, max_orders=(5, 4, 3, 4)
+    )
+    merged = left.union(right, restrict_order=restrict_order)
+
+    assert merged.var_names == ('x', 'y', 'z')
+    assert merged.param_names == ('k', 'l', 'h')
+    assert merged.order == order
+    assert merged.param_order == param_order
+    assert merged.max_orders == max_orders
+
+    # Verify the native limits as well as the metadata.
+    for index, limit in enumerate(max_orders):
+        monomial = [0] * merged.monomial_length
+        monomial[index] = limit
+        assert merged.is_valid_monomial(monomial)
+        monomial[index] += 1
+        assert not merged.is_valid_monomial(monomial)
+
+    # Both global limits also constrain mixed monomials.
+    assert merged.is_valid_monomial((0, 1, order - 1, 0, 0, 0))
+    assert not merged.is_valid_monomial((0, 1, order, 0, 0, 0))
+    assert merged.is_valid_monomial((0, 0, 0, 1, 0, param_order - 1))
+    assert not merged.is_valid_monomial((0, 0, 0, 1, 1, param_order - 1))
+
+    # The order of labels follows the left operand; limits follow the labels.
+    reversed_merge = right.union(left, restrict_order=restrict_order)
+    assert reversed_merge.var_names == ('z', 'x', 'y')
+    assert reversed_merge.param_names == ('h', 'k', 'l')
+    assert reversed_merge.order == order
+    assert reversed_merge.param_order == param_order
+    ox, oy, oz, ok, ol, oh = max_orders
+    assert reversed_merge.max_orders == (oz, ox, oy, oh, ok, ol)
+
+
+@pytest.mark.filterwarnings('error')
+@pytest.mark.parametrize('reverse', [False, True])
+def test_union_restrict_order_when_only_one_descriptor_has_parameters(reverse):
+    left = Descriptor(('x',), 2)
+    right = Descriptor(('x',), 5, param_names=('k', 'h'), param_order=4, max_orders=(5, 4, 1))
+    if reverse:
+        left, right = right, left
+
+    merged = left.union(right, restrict_order=True)
+    assert merged.order == 2
+    assert merged.param_order == 2
+    assert merged.max_orders == (2, 2, 1)
+    assert merged.is_valid_monomial((0, 1, 1))
+    assert not merged.is_valid_monomial((0, 3, 0))
+
+
+@pytest.mark.filterwarnings('error')
+def test_union_restrict_order_without_parameters():
+    left = Descriptor(('x', 'y'), 3, max_orders=(1, 2))
+    right = Descriptor(('x', 'z'), 5, max_orders=(4, 5))
+    merged = left.union(right, restrict_order=True)
+    assert merged.var_names == ('x', 'y', 'z')
+    assert merged.order == 3
+    assert merged.param_order == 0
+    assert merged.max_orders == (1, 2, 3)
+    assert merged.is_valid_monomial((1, 0, 2))
+    assert not merged.is_valid_monomial((2, 0, 0))
+    assert merged.union(merged, restrict_order=True) is merged
