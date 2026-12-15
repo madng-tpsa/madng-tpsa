@@ -386,6 +386,54 @@ def test_descriptor_equality_and_hash():
         assert d != other
 
 
+@pytest.mark.parametrize(
+    'name, value',
+    [
+        ('var_names', ('y', 'py')),
+        ('param_names', ('h',)),
+        ('order', 2),
+        ('param_order', 1),
+        ('max_orders', (2, 2, 1)),
+        ('_owner', None),
+        ('_ptr', None),
+        ('_tpsas', None),
+        ('_complex_tpsas', None),
+    ],
+)
+def test_descriptor_is_immutable(name, value):
+    d = Descriptor(('x', 'px'), 4, param_names=('k',), param_order=2)
+    before = d.to_dict()
+    original_hash = hash(d)
+    lookup = {d: 'original'}
+
+    with pytest.raises(AttributeError, match='immutable'):
+        setattr(d, name, value)
+    with pytest.raises(AttributeError, match='immutable'):
+        delattr(d, name)
+
+    assert d.to_dict() == before
+    assert hash(d) == original_hash
+    assert lookup[d] == 'original'
+    assert Descriptor.from_dict(before) is d
+    assert Descriptor.from_ptr(d.ptr, d.var_names, d.param_names) is d
+
+
+def test_immutable_descriptor_keeps_native_registries_and_caches_usable():
+    variables = ['x', 'px']
+    parameters = ['k']
+    d = Descriptor(variables, 4, param_names=parameters, param_order=2)
+    variables[0] = 'y'
+    parameters[0] = 'h'
+    assert d.var_names == ('x', 'px')
+    assert d.param_names == ('k',)
+
+    x = d.var('x')
+    z = d.complex_zero()
+    assert Tpsa.from_ptr(x.ptr) is x
+    assert ComplexTpsa.from_ptr(z.ptr) is z
+    assert (x**2).homogeneous(2, wrt=('x',)).monomial_coeffs() == {(2, 0, 0): 1.0}
+
+
 def test_descriptor_from_ptr_validates_labels():
     d = Descriptor(('first', 'second'), 4, param_names=('knob',), param_order=2)
     other = Descriptor.from_ptr(d.ptr, ('second', 'first'), ('knob',))

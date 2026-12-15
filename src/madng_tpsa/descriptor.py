@@ -79,6 +79,9 @@ class _NativeDescriptor:
 class Descriptor:
     """Algebraic space definition for one or more ``Tpsa`` series.
 
+    Descriptors are immutable and can safely be used as dictionary keys.
+    To change the algebra or its labels, construct a new descriptor.
+
     Parameters are appended after the variables in monomial tuples. For example,
     a descriptor with two variables and one parameter uses monomials of length
     three, where the last entry is the parameter order.
@@ -243,14 +246,22 @@ class Descriptor:
         if existing is not None:
             return existing
         descriptor = object.__new__(cls)
-        descriptor._owner = owner
-        descriptor._ptr = owner.ptr
-        descriptor.var_names = var_labels
-        descriptor.param_names = param_labels
-        descriptor._tpsas = owner.tpsas
-        descriptor._complex_tpsas = owner.complex_tpsas
+        object.__setattr__(descriptor, '_owner', owner)
+        object.__setattr__(descriptor, '_ptr', owner.ptr)
+        object.__setattr__(descriptor, 'var_names', var_labels)
+        object.__setattr__(descriptor, 'param_names', param_labels)
+        object.__setattr__(descriptor, '_tpsas', owner.tpsas)
+        object.__setattr__(descriptor, '_complex_tpsas', owner.complex_tpsas)
         owner.instances[key] = descriptor
         return descriptor
+
+    def __setattr__(self, name: str, _value: Any) -> None:
+        err_mess = f'{type(self).__name__} is immutable: cannot set {name!r}'
+        raise AttributeError(err_mess)
+
+    def __delattr__(self, name: str) -> None:
+        err_mess = f'{type(self).__name__} is immutable: cannot delete {name!r}'
+        raise AttributeError(err_mess)
 
     def to_dict(self) -> dict[str, Any]:
         """Return a dictionary representation of the descriptor."""
