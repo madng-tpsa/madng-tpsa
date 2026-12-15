@@ -223,9 +223,10 @@ independent NumPy array; changing it alone does not update the tensor.
    identities must be treated as read-only.
 
    ``Tpsa.from_ptr()`` and ``ComplexTpsa.from_ptr()`` return an existing wrapper
-   when one is registered. Use ``owns=True`` only to adopt a genuinely new,
-   unwrapped native allocation, never to create another owner of a borrowed
-   pointer.
+   when one is registered. To adopt a genuinely new, unwrapped native allocation,
+   supply both ``become_owner=True`` and its labelled ``descriptor``. Never create another
+   owner of a borrowed pointer. A native descriptor pointer does not identify
+   a unique labelled Python descriptor.
 
 Storage and conversion
 ----------------------

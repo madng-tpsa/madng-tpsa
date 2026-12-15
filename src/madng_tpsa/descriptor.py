@@ -66,6 +66,75 @@ class _NativeDescriptor:
         self.tpsas: WeakValueDictionary[int, Tpsa] = WeakValueDictionary()
         self.complex_tpsas: WeakValueDictionary[int, ComplexTpsa] = WeakValueDictionary()
 
+    @classmethod
+    def lookup(cls, ptr: Any) -> _NativeDescriptor | None:
+        """Find the live owner without adopting an unknown pointer."""
+        if ptr == ffi.NULL:
+            err_mess = 'Cannot wrap a null descriptor pointer'
+            raise ValueError(err_mess)
+        address = int(ffi.cast('uintptr_t', ptr))
+        return cls._owners_by_ptr.get(address)
+
+    @classmethod
+    def from_ptr(cls, ptr: Any) -> _NativeDescriptor:
+        """Reuse the owner or adopt a native allocation owned by the caller."""
+        owner = cls.lookup(ptr)
+        if owner is None:
+            owner = cls(ptr)
+            cls._owners_by_ptr[owner.address] = owner
+        return owner
+
+    @classmethod
+    def create(
+        cls,
+        num_vars: int,
+        order: int,
+        num_params: int,
+        param_order: int,
+        max_orders: Sequence[int] | None,
+    ) -> _NativeDescriptor:
+        """Create or reuse the native algebra, independently of Python labels."""
+        if order <= 0:
+            message = 'Descriptor order must be positive'
+            raise ValueError(message)
+        if num_params > 0 and param_order <= 0:
+            message = 'Descriptor parameter order must be positive'
+            raise ValueError(message)
+
+        if max_orders is not None:
+            num_tot = num_vars + num_params
+            max_orders_arr = [int(max_order) for max_order in max_orders]
+            if len(max_orders_arr) != num_tot:
+                message = (
+                    'Length of max_orders must have the length of var_names + param_names '
+                    f'({num_tot}).'
+                )
+                raise ValueError(message)
+            if any(max_order <= 0 for max_order in max_orders_arr):
+                message = 'All max_orders must be positive'
+                raise ValueError(message)
+            ptr = lib.mad_desc_newvpo(num_vars, order, num_params, param_order, max_orders_arr)
+        elif num_params > 0:
+            ptr = lib.mad_desc_newvp(num_vars, order, num_params, param_order)
+        else:
+            ptr = lib.mad_desc_newv(num_vars, order)
+        return cls.from_ptr(ptr)
+
+    def query_attrs(self) -> _DescriptorAttrs:
+        """Query the attributes of the owned native descriptor."""
+        order_ptr = ffi.new('unsigned char*')
+        num_params_ptr = ffi.new('int*')
+        param_order_ptr = ffi.new('unsigned char*')
+
+        num_vars = lib.mad_desc_getnv(self.ptr, order_ptr, num_params_ptr, param_order_ptr)
+
+        return _DescriptorAttrs(
+            num_vars=num_vars,
+            order=order_ptr[0],
+            num_params=num_params_ptr[0],
+            param_order=param_order_ptr[0],
+        )
+
     def __del__(self) -> None:
         ptr = getattr(self, 'ptr', None)
         if ptr is None:
@@ -135,86 +204,29 @@ class Descriptor:
         """
         if isinstance(var_names, int):
             var_names = tuple(f'v_{index}' for index in range(1, var_names + 1))
-        _num_vars = len(var_names)
         if param_names is None:
             param_names = ()
         elif isinstance(param_names, int):
             param_names = tuple(f'p_{index}' for index in range(1, param_names + 1))
-        _num_params = len(param_names)
-
-        if order <= 0:
-            message = 'Descriptor order must be positive'
-            raise ValueError(message)
-        if _num_params > 0 and param_order <= 0:
-            message = 'Descriptor parameter order must be positive'
-            raise ValueError(message)
-
-        if max_orders is not None:
-            _num_tot = _num_vars + _num_params
-            max_orders_arr = [int(max_order) for max_order in max_orders]
-            if len(max_orders_arr) != _num_tot:
-                message = (
-                    'Length of max_orders must have the length of var_names + param_names '
-                    f'({_num_tot}).'
-                )
-                raise ValueError(message)
-            if any(max_order <= 0 for max_order in max_orders_arr):
-                message = 'All max_orders must be positive'
-                raise ValueError(message)
-            ptr = lib.mad_desc_newvpo(_num_vars, order, _num_params, param_order, max_orders_arr)
-
-        elif _num_params > 0:
-            ptr = lib.mad_desc_newvp(_num_vars, order, _num_params, param_order)
-
-        else:
-            ptr = lib.mad_desc_newv(_num_vars, order)
-
-        descriptor = cls.from_ptr(ptr, var_names=var_names, param_names=param_names)
-        if descriptor.order > order:
+        var_labels, param_labels = cls._validate_labels(var_names, param_names)
+        owner = _NativeDescriptor.create(
+            len(var_labels), order, len(param_labels), param_order, max_orders
+        )
+        attrs = owner.query_attrs()
+        cls._validate_label_counts(attrs, var_labels, param_labels)
+        descriptor = cls._from_native(owner, var_labels, param_labels)
+        if attrs.order > order:
             warnings.warn(
-                f'Order {order} was given, but it was overridden to {descriptor.order}.',
+                f'Order {order} was given, but it was overridden to {attrs.order}.',
                 stacklevel=2,
             )
 
         return descriptor
 
-    @classmethod
-    def from_ptr(
-        cls,
-        ptr: Any,
-        var_names: Sequence[str] | None = None,
-        param_names: Sequence[str] | None = None,
-    ) -> Descriptor:
-        """Intern by both native pointer AND Python labels.
-
-        An unlabelled lookup is allowed only with a unique live labelled view.
-        A labelled lookup requires both var_names and param_names to be supplied.
-        A newly encountered native pointer is assumed Python-owned, matching
-        the previous from_ptr() contract. Borrowed pointers need an explicit
-        ownership policy before they may be passed here.
-        """
-        if ptr == ffi.NULL:
-            err_mess = 'Cannot wrap a null descriptor pointer'
-            raise ValueError(err_mess)
-        address = int(ffi.cast('uintptr_t', ptr))
-        owner = _NativeDescriptor._owners_by_ptr.get(address)
-        if var_names is None and param_names is None:
-            if owner is None:
-                err_mess = (
-                    'Unknown descriptor pointer: supply var_names= and param_names= explicitly.'
-                )
-                raise ValueError(err_mess)
-            live = list(owner.instances.values())
-            if len(live) > 1:
-                err_mess = (
-                    'Ambiguous descriptor pointer: multiple labelled views exist. '
-                    'Supply var_names= and param_names= explicitly.'
-                )
-                raise ValueError(err_mess)
-            return live[0]
-        if var_names is None or param_names is None:
-            err_mess = 'Supply both var_names and param_names, or neither'
-            raise ValueError(err_mess)
+    @staticmethod
+    def _validate_labels(
+        var_names: Sequence[str], param_names: Sequence[str]
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         var_labels = tuple(var_names)
         param_labels = tuple(param_names)
         if len(set(var_labels)) != len(var_labels):
@@ -226,21 +238,25 @@ class Descriptor:
         if set(var_labels) & set(param_labels):
             err_mess = 'A label cannot be both variable and parameter'
             raise ValueError(err_mess)
-        # Reject metadata that disagrees with the actual native descriptor.
-        native_order = ffi.new('unsigned char*')
-        native_np = ffi.new('int*')
-        native_po = ffi.new('unsigned char*')
-        native_nv = lib.mad_desc_getnv(ptr, native_order, native_np, native_po)
-        if len(var_labels) != native_nv or len(param_labels) != native_np[0]:
+        return var_labels, param_labels
+
+    @staticmethod
+    def _validate_label_counts(
+        attrs: _DescriptorAttrs, var_labels: tuple[str, ...], param_labels: tuple[str, ...]
+    ) -> None:
+        if len(var_labels) != attrs.num_vars or len(param_labels) != attrs.num_params:
             err_mess = (
-                f'Native descriptor requires {native_nv} var_names and '
-                f'{native_np[0]} param_names, got '
+                f'Native descriptor requires {attrs.num_vars} var_names and '
+                f'{attrs.num_params} param_names, got '
                 f'{len(var_labels)} and {len(param_labels)} labels'
             )
             raise ValueError(err_mess)
-        if owner is None:
-            owner = _NativeDescriptor(ptr)
-            _NativeDescriptor._owners_by_ptr[address] = owner
+
+    @classmethod
+    def _from_native(
+        cls, owner: _NativeDescriptor, var_labels: tuple[str, ...], param_labels: tuple[str, ...]
+    ) -> Descriptor:
+        """Intern a labelled view of an already-owned native algebra."""
         key = (cls, var_labels, param_labels)
         existing = owner.instances.get(key)
         if existing is not None:
@@ -353,23 +369,12 @@ class Descriptor:
 
     @property
     def ptr(self) -> Any:
-        """Descriptor pointer."""
+        """Borrow the native algebra pointer; it does not identify the Python labels."""
         return self._ptr
 
     def _get_descriptor_attrs(self) -> _DescriptorAttrs:
         """Query the attributes of the GTPSA descriptor."""
-        order_ptr = ffi.new('unsigned char*')
-        num_params_ptr = ffi.new('int*')
-        param_order_ptr = ffi.new('unsigned char*')
-
-        num_vars = lib.mad_desc_getnv(self._ptr, order_ptr, num_params_ptr, param_order_ptr)
-
-        return _DescriptorAttrs(
-            num_vars=num_vars,
-            order=order_ptr[0],
-            num_params=num_params_ptr[0],
-            param_order=param_order_ptr[0],
-        )
+        return self._owner.query_attrs()
 
     @property
     def num_vars(self) -> int:

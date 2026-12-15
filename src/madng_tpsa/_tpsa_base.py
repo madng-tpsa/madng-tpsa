@@ -113,6 +113,13 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
     def __init__(self, descriptor: Descriptor, truncation_order: int | None = None) -> None:
         """Initialize the TPSA object with a descriptor and an optional truncation order."""
 
+    @classmethod
+    @abstractmethod
+    def from_ptr(
+        cls, ptr: Any, descriptor: Descriptor | None = None, *, become_owner: bool = False
+    ) -> Tpsa | ComplexTpsa:
+        """Retrieve an existing TPSA or adopt an unwrapped native allocation."""
+
     def to_dict(
         self, *, store_descriptor: bool = True, tol: float = 1e-14
     ) -> dict[str | tuple[int, ...], Any]:

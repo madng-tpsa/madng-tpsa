@@ -147,13 +147,13 @@ def test_monomial_index_of_a_low_order_series_is_still_readable():
     assert lib.mad_tpsa_geti(t.ptr, index) == 0.0
 
 
-def test_descriptor_instances_and_from_ptr():
+def test_native_descriptor_instances_and_from_ptr():
     d = Descriptor(6, 4)
     live = list(_NativeDescriptor._owners_by_ptr.values())
     assert d._owner in live
     assert all(isinstance(x, _NativeDescriptor) for x in live)
-    # the same C pointer always wraps to the same Python object
-    assert Descriptor.from_ptr(d.ptr) is d
+    assert _NativeDescriptor.lookup(d.ptr) is d._owner
+    assert _NativeDescriptor.from_ptr(d.ptr) is d._owner
 
 
 def test_descriptor_accepts_variable_and_parameter_labels():
@@ -347,7 +347,6 @@ def test_descriptor_equality_and_hash():
     d = Descriptor(('x', 'px'), 4, param_names=('k1', 'k2'), param_order=2)
     equivalent = (
         Descriptor(['x', 'px'], 4, param_names=['k1', 'k2'], param_order=2),
-        Descriptor.from_ptr(d.ptr, var_names=d.var_names, param_names=d.param_names),
         Descriptor.from_dict(json.loads(json.dumps(d.to_dict()))),
     )
     lookup = {d: 'original'}
@@ -415,7 +414,7 @@ def test_descriptor_is_immutable(name, value):
     assert hash(d) == original_hash
     assert lookup[d] == 'original'
     assert Descriptor.from_dict(before) is d
-    assert Descriptor.from_ptr(d.ptr, d.var_names, d.param_names) is d
+    assert _NativeDescriptor.from_ptr(d.ptr) is d._owner
 
 
 def test_immutable_descriptor_keeps_native_registries_and_caches_usable():
@@ -434,26 +433,32 @@ def test_immutable_descriptor_keeps_native_registries_and_caches_usable():
     assert (x**2).homogeneous(2, wrt=('x',)).monomial_coeffs() == {(2, 0, 0): 1.0}
 
 
-def test_descriptor_from_ptr_validates_labels():
-    d = Descriptor(('first', 'second'), 4, param_names=('knob',), param_order=2)
-    other = Descriptor.from_ptr(d.ptr, ('second', 'first'), ('knob',))
-    assert other.ptr == d.ptr
-    assert other.var_names == ('second', 'first')
-    assert Descriptor.from_ptr(d.ptr, d.var_names, d.param_names) is d
-    assert Descriptor.from_ptr(d.ptr, other.var_names, other.param_names) is other
-
-    with pytest.raises(ValueError, match='Ambiguous descriptor pointer'):
-        Descriptor.from_ptr(d.ptr)
-    with pytest.raises(ValueError, match='Supply both'):
-        Descriptor.from_ptr(d.ptr, var_names=d.var_names)
-    with pytest.raises(ValueError, match='Supply both'):
-        Descriptor.from_ptr(d.ptr, param_names=d.param_names)
-    with pytest.raises(ValueError, match='Native descriptor requires'):
-        Descriptor.from_ptr(d.ptr, ('first',), d.param_names)
-    with pytest.raises(ValueError, match='Native descriptor requires'):
-        Descriptor.from_ptr(d.ptr, d.var_names, ())
-    with pytest.raises(ValueError, match='both variable and parameter'):
-        Descriptor.from_ptr(d.ptr, d.var_names, ('first',))
+def test_native_descriptor_adoption_and_lifetime():
+    ptr = lib.mad_desc_newvp(2, 9, 1, 3)
+    assert _NativeDescriptor.lookup(ptr) is None
+    adopted = False
+    try:
+        owner = _NativeDescriptor.from_ptr(ptr)
+        adopted = True
+        assert _NativeDescriptor.lookup(ptr) is owner
+        assert not owner.instances
+        d = Descriptor(('first', 'second'), 9, param_names=('knob',), param_order=3)
+        other = Descriptor(('second', 'first'), 9, param_names=('knob',), param_order=3)
+        assert d._owner is other._owner is owner
+        assert d is not other
+        assert _NativeDescriptor.from_ptr(ptr) is owner
+        series = d.var('first')
+        owner_ref = weakref.ref(owner)
+        del owner, d, other
+        gc.collect()
+        assert owner_ref() is series.descriptor._owner
+        assert Tpsa.from_ptr(series.ptr) is series
+        del series
+        gc.collect()
+        assert owner_ref() is None
+    finally:
+        if not adopted:
+            lib.mad_desc_del(ptr)
 
 
 def test_descriptor_var_or_param_index():

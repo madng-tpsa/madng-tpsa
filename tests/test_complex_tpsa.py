@@ -101,14 +101,14 @@ def test_from_tpsa_promotes_real_tpsas():
         madng_tpsa.ComplexTpsa.from_tpsa(real, madng_tpsa.Descriptor(2, 2).var(1))
 
 
-def test_complex_from_ptr_interns_and_infers_descriptor():
+def test_complex_from_ptr_interns_and_adopts():
     d = madng_tpsa.Descriptor(1, 2)
     t = d.var(1, 0j)
 
     assert madng_tpsa.ComplexTpsa.from_ptr(t.ptr, d) is t
 
     ptr = lib.mad_ctpsa_newd(d.ptr, d.order)
-    owned = madng_tpsa.ComplexTpsa.from_ptr(ptr, owns=True)
+    owned = madng_tpsa.ComplexTpsa.from_ptr(ptr, descriptor=d, become_owner=True)
 
     assert owned.ptr == ptr
     assert owned.descriptor is d
@@ -124,7 +124,7 @@ def test_complex_from_ptr_interns_and_infers_descriptor():
         lib.mad_ctpsa_del(ptr)
 
 
-def test_complex_raise_ambiguous_labelled_descriptors():
+def test_complex_requires_explicit_descriptor_for_adoption():
     d1 = madng_tpsa.Descriptor(var_names=('x',), order=2)
     d2 = madng_tpsa.Descriptor(var_names=('y',), order=2)
 
@@ -133,8 +133,8 @@ def test_complex_raise_ambiguous_labelled_descriptors():
 
     ptr = lib.mad_ctpsa_newd(d1.ptr, d1.order)
     try:
-        with pytest.raises(ValueError, match='ambiguous|Ambiguous'):
-            madng_tpsa.ComplexTpsa.from_ptr(ptr, owns=True)
+        with pytest.raises(ValueError, match='explicit descriptor'):
+            madng_tpsa.ComplexTpsa.from_ptr(ptr, become_owner=True)
     finally:
         lib.mad_ctpsa_del(ptr)
 

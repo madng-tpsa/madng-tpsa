@@ -400,11 +400,11 @@ def test_from_ptr_returns_same_object():
     assert t2 is t1
 
 
-def test_from_ptr_infers_descriptor_for_a_new_owned_pointer():
+def test_from_ptr_adopts_with_explicit_descriptor():
     d = madng_tpsa.Descriptor(2, 3)
     ptr = lib.mad_tpsa_newd(d.ptr, d.order)
 
-    t = madng_tpsa.Tpsa.from_ptr(ptr, owns=True)
+    t = madng_tpsa.Tpsa.from_ptr(ptr, descriptor=d, become_owner=True)
 
     assert t.descriptor is d
     assert t.ptr == ptr
@@ -412,14 +412,12 @@ def test_from_ptr_infers_descriptor_for_a_new_owned_pointer():
 
 def test_from_ptr_raises_for_unknown_pointer():
     d = madng_tpsa.Descriptor(2, 3)
-    t1 = d.var(1)
-    ptr = t1._ptr
-
-    del t1
-    gc.collect()
-
-    with pytest.raises(ValueError, match='No live TPSA wrapper exists for this pointer'):
-        madng_tpsa.Tpsa.from_ptr(ptr, d)
+    ptr = lib.mad_tpsa_newd(d.ptr, d.order)
+    try:
+        with pytest.raises(ValueError, match='No live TPSA wrapper exists for this pointer'):
+            madng_tpsa.Tpsa.from_ptr(ptr, d)
+    finally:
+        lib.mad_tpsa_del(ptr)
 
 
 def test_from_ptr_does_not_double_free():
@@ -576,7 +574,7 @@ def test_from_ptr_cannot_create_second_owner():
         madng_tpsa.Tpsa.from_ptr(
             x.ptr,
             descriptor=dy,
-            owns=True,
+            become_owner=True,
         )
 
 

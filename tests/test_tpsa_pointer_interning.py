@@ -27,9 +27,9 @@ def test_unlabelled_from_ptr_reuses_wrapper_with_ambiguous_labels(complex_series
     # An existing *TPSA* has an unambiguous Python identity, even though the
     # native descriptor admits multiple labelled Python Descriptor views.
     assert cls.from_ptr(series.ptr) is series
-    assert cls.from_ptr(series.ptr, owns=True) is series
+    assert cls.from_ptr(series.ptr, become_owner=True) is series
     assert cls.from_ptr(series.ptr, descriptor=dx) is series
-    assert cls.from_ptr(series.ptr, descriptor=dx, owns=True) is series
+    assert cls.from_ptr(series.ptr, descriptor=dx, become_owner=True) is series
     assert cls.from_ptr(series.ptr).descriptor is dx
 
 
@@ -44,7 +44,7 @@ def test_alternate_labelled_descriptor_cannot_rewrap_existing_pointer(complex_se
 
     for owns in (False, True):
         with pytest.raises(ValueError, match='label|descriptor|already'):
-            cls.from_ptr(series.ptr, descriptor=dy, owns=owns)
+            cls.from_ptr(series.ptr, descriptor=dy, become_owner=owns)
 
     # The attempted rewrap did not damage the original object.
     assert cls.from_ptr(series.ptr) is series
@@ -69,9 +69,14 @@ def test_fresh_native_pointer_requires_ownership_transfer(complex_series):
         with pytest.raises(ValueError, match='own|live|wrapped'):
             cls.from_ptr(raw, descriptor=descriptor)
 
-        # Existing backwards-compatible behaviour: if there is one labelled
-        # descriptor variant, the caller may adopt without spelling it out.
-        wrapped = cls.from_ptr(raw, owns=True)
+        # Even a unique live labelled descriptor cannot be inferred from a pointer.
+        with pytest.raises(ValueError, match='explicit descriptor'):
+            cls.from_ptr(raw, become_owner=True)
+        different = Descriptor(var_names=('adopt_x', 'adopt_px', 'other'), order=5)
+        with pytest.raises(ValueError, match='does not match'):
+            cls.from_ptr(raw, descriptor=different, become_owner=True)
+
+        wrapped = cls.from_ptr(raw, descriptor=descriptor, become_owner=True)
         adopted = True
         assert wrapped.ptr == raw
         assert wrapped.descriptor is descriptor
@@ -94,10 +99,10 @@ def test_fresh_pointer_with_ambiguous_descriptor_requires_explicit_label(complex
     raw = new(dx.ptr, 2)
     adopted = False
     try:
-        with pytest.raises(ValueError, match='[Aa]mbiguous|[Dd]escriptor'):
-            cls.from_ptr(raw, owns=True)
+        with pytest.raises(ValueError, match='explicit descriptor'):
+            cls.from_ptr(raw, become_owner=True)
 
-        wrapped = cls.from_ptr(raw, descriptor=dy, owns=True)
+        wrapped = cls.from_ptr(raw, descriptor=dy, become_owner=True)
         adopted = True
         assert wrapped.descriptor is dy
         assert cls.from_ptr(raw) is wrapped

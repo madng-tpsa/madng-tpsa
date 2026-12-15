@@ -13,7 +13,7 @@ import weakref
 
 import pytest
 
-from madng_tpsa.descriptor import Descriptor
+from madng_tpsa.descriptor import Descriptor, _NativeDescriptor
 
 
 def test_same_algebra_different_variable_labels():
@@ -58,26 +58,17 @@ def test_parameter_labels_participate_in_interning():
     assert second.param_names == ('knob_2',)
 
 
-def test_from_ptr_with_labels_is_unambiguous():
+def test_native_pointer_lookup_is_independent_of_labels():
     first = Descriptor(var_names=('lab_x', 'lab_y'), order=9)
     second = Descriptor(var_names=('lab_y', 'lab_x'), order=9)
-
-    assert (
-        Descriptor.from_ptr(first.ptr, var_names=first.var_names, param_names=first.param_names)
-        is first
-    )
-    assert (
-        Descriptor.from_ptr(second.ptr, var_names=second.var_names, param_names=second.param_names)
-        is second
-    )
-
-    with pytest.raises(ValueError, match='[Aa]mbiguous'):
-        Descriptor.from_ptr(first.ptr)
-
-
-def test_from_ptr_single_live_variant():
-    first = Descriptor(var_names=('lone_x', 'lone_y'), order=10)
-    assert Descriptor.from_ptr(first.ptr) is first
+    assert first is not second
+    assert _NativeDescriptor.from_ptr(first.ptr) is first._owner is second._owner
+    assert _NativeDescriptor.from_ptr(second.ptr) is first._owner
+    assert Descriptor(var_names=first.var_names, order=9) is first
+    assert Descriptor(var_names=second.var_names, order=9) is second
+    del second
+    gc.collect()
+    assert _NativeDescriptor.from_ptr(first.ptr) is first._owner
 
 
 def test_native_descriptor_stays_alive_while_alias_is_alive():

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from typing import Any, Literal
 
     from ._typing import DerivativeDirection, DerivativeSpec
+    from .descriptor import Descriptor
 
 import operator
 from numbers import Integral
@@ -24,7 +25,7 @@ from . import _cffi
 from ._cffi import ffi, lib
 from ._poisson import normalise_pair_factors
 from ._tpsa_base import _TpsaBase
-from .descriptor import Descriptor, _NativeDescriptor
+from .descriptor import _NativeDescriptor
 from .tpsa import Tpsa
 
 
@@ -59,23 +60,24 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
 
     @classmethod
     def from_ptr(
-        cls, ptr: Any, descriptor: Descriptor | None = None, *, owns: bool = False
+        cls, ptr: Any, descriptor: Descriptor | None = None, *, become_owner: bool = False
     ) -> ComplexTpsa:
         """Retrieve an existing TPSA or adopt an unwrapped native allocation.
 
         An existing wrapper is returned regardless of the number of labelled
         descriptors sharing its native descriptor.
 
-        For an unknown pointer, owns=True transfers ownership on success.
+        For an unknown pointer, become_owner=True transfers ownership on success.
+        An explicit labelled descriptor is required in that case.
 
         Parameters
         ----------
         ptr:
             Raw CFFI complex TPSA pointer.
         descriptor:
-            Descriptor that owns this TPSA. When omitted it is inferred from
-            the pointer via ``mad_ctpsa_desc``. Required if ``owns`` is False.
-        owns:
+            Labelled descriptor of this TPSA. Required for adoption of an
+            unknown pointer; optional when retrieving an existing wrapper.
+        become_owner:
             Set it to ``True`` only when ``ptr`` points to a freshly allocated
             C object that has no Python wrapper yet, i.e. the call site created
             the allocation and is handing ownership. The default ``False``
@@ -86,8 +88,7 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
             raise ValueError(err_mess)
         key = int(ffi.cast('uintptr_t', ptr))
         native_desc_ptr = lib.mad_ctpsa_desc(ptr)
-        native_desc_key = int(ffi.cast('uintptr_t', native_desc_ptr))
-        native_desc = _NativeDescriptor._owners_by_ptr.get(native_desc_key)
+        native_desc = _NativeDescriptor.lookup(native_desc_ptr)
         existing = None if native_desc is None else native_desc.complex_tpsas.get(key)
 
         if existing is not None:
@@ -96,17 +97,18 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
                 raise ValueError(err_mess)
             return existing
 
-        if not owns:
+        if not become_owner:
             err_mess = (
                 'No live TPSA wrapper exists for this pointer. '
-                'Use owns=True to adopt a newly allocated TPSA.'
+                'Use become_owner=True to adopt a newly allocated TPSA.'
             )
             raise ValueError(err_mess)
 
         # From here onwards, the native allocation has no Python owner.
         if descriptor is None:
-            descriptor = Descriptor.from_ptr(native_desc_ptr)
-        elif descriptor.ptr != native_desc_ptr:
+            err_mess = 'An explicit descriptor is required to adopt a newly allocated TPSA'
+            raise ValueError(err_mess)
+        if descriptor.ptr != native_desc_ptr:
             err_mess = 'Supplied descriptor does not match the native TPSA'
             raise ValueError(err_mess)
 
