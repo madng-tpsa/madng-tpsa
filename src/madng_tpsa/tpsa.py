@@ -25,7 +25,7 @@ from . import _cffi
 from ._cffi import ffi, lib
 from ._poisson import normalise_pair_factors
 from ._tpsa_base import _TpsaBase
-from .descriptor import Descriptor
+from .descriptor import Descriptor, _NativeDescriptor
 from .errors import TpsaError
 
 
@@ -90,10 +90,10 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
             err_mess = 'Cannot wrap a null TPSA pointer'
             raise ValueError(err_mess)
         key = int(ffi.cast('uintptr_t', ptr))
-        native_ptr = lib.mad_tpsa_desc(ptr)
-        native_key = int(ffi.cast('uintptr_t', native_ptr))
-        owner = Descriptor._owners_by_ptr.get(native_key)
-        existing = None if owner is None else owner.tpsas.get(key)
+        native_desc_ptr = lib.mad_tpsa_desc(ptr)
+        native_desc_key = int(ffi.cast('uintptr_t', native_desc_ptr))
+        native_desc = _NativeDescriptor._owners_by_ptr.get(native_desc_key)
+        existing = None if native_desc is None else native_desc.tpsas.get(key)
 
         if existing is not None:
             if descriptor is not None and existing.descriptor is not descriptor:
@@ -108,8 +108,8 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
 
         # From here onwards, the native allocation has no Python owner.
         if descriptor is None:
-            descriptor = Descriptor.from_ptr(native_ptr)
-        elif descriptor.ptr != native_ptr:
+            descriptor = Descriptor.from_ptr(native_desc_ptr)
+        elif descriptor.ptr != native_desc_ptr:
             err_mess = 'Supplied descriptor does not match the native TPSA'
             raise ValueError(err_mess)
 

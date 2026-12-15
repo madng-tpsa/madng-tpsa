@@ -41,6 +41,7 @@ class _DescriptorAttrs(NamedTuple):
 class _NativeDescriptor:
     """Single Python owner of a shared MAD-NG descriptor allocation."""
 
+    _owners_by_ptr: ClassVar[WeakValueDictionary[int, _NativeDescriptor]] = WeakValueDictionary()
     _tpsas: WeakValueDictionary[int, Tpsa]
     _complex_tpsas: WeakValueDictionary[int, ComplexTpsa]
     __slots__ = (
@@ -83,7 +84,6 @@ class Descriptor:
     three, where the last entry is the parameter order.
     """
 
-    _owners_by_ptr: ClassVar[WeakValueDictionary[int, _NativeDescriptor]] = WeakValueDictionary()
     # Resolved lazily to avoid importing TPSA classes during Descriptor module import.
     _owner: _NativeDescriptor
     _ptr: Any
@@ -185,6 +185,7 @@ class Descriptor:
         """Intern by both native pointer AND Python labels.
 
         An unlabelled lookup is allowed only with a unique live labelled view.
+        A labelled lookup requires both var_names and param_names to be supplied.
         A newly encountered native pointer is assumed Python-owned, matching
         the previous from_ptr() contract. Borrowed pointers need an explicit
         ownership policy before they may be passed here.
@@ -193,7 +194,7 @@ class Descriptor:
             err_mess = 'Cannot wrap a null descriptor pointer'
             raise ValueError(err_mess)
         address = int(ffi.cast('uintptr_t', ptr))
-        owner = Descriptor._owners_by_ptr.get(address)
+        owner = _NativeDescriptor._owners_by_ptr.get(address)
         if var_names is None and param_names is None:
             if owner is None:
                 err_mess = (
@@ -236,7 +237,7 @@ class Descriptor:
             raise ValueError(err_mess)
         if owner is None:
             owner = _NativeDescriptor(ptr)
-            Descriptor._owners_by_ptr[address] = owner
+            _NativeDescriptor._owners_by_ptr[address] = owner
         key = (cls, var_labels, param_labels)
         existing = owner.instances.get(key)
         if existing is not None:
@@ -296,8 +297,8 @@ class Descriptor:
         if self is other:
             return self
 
-        var_names = tuple(dict.fromkeys((*self.var_names, *other.var_names)))
-        param_names = tuple(dict.fromkeys((*self.param_names, *other.param_names)))
+        var_names = _merge_ordered(self.var_names, other.var_names)
+        param_names = _merge_ordered(self.param_names, other.param_names)
         overlap = set(var_names) & set(param_names)
         if overlap:
             err_mess = f'Labels cannot be both variables and parameters: {overlap}'
@@ -421,7 +422,10 @@ class Descriptor:
         return table[:size]
 
     def is_valid_monomial(self, monomial: Sequence[object] | np.ndarray) -> bool:
-        """Whether ``monomial`` is representable (querying beyond order is illegal in the C API)."""
+        """Whether ``monomial`` is a valid representable monomial.
+
+        Querying beyond order is illegal in the C API.
+        """
         try:
             if len(monomial) != self.monomial_length:
                 return False
@@ -749,3 +753,8 @@ class Descriptor:
             )
 
         return f'<Descriptor(var_names={self.var_names!r}, order={attrs.order})>'
+
+
+def _merge_ordered(*iterables):
+    """Merge iterables, removing duplicates while preserving order."""
+    return tuple(dict.fromkeys(item for iterable in iterables for item in iterable))

@@ -17,7 +17,7 @@ def test_descriptor_is_reused():
     assert a is b  # GTPSA dedups equivalent descriptors
     assert a != Descriptor(6, 3)
     assert a != Descriptor(4, 2)
-    assert a._owner in Descriptor._owners_by_ptr.values()
+    assert a._owner in _NativeDescriptor._owners_by_ptr.values()
 
 
 def test_descriptor_comparison_with_other_types_returns_not_implemented():
@@ -149,7 +149,7 @@ def test_monomial_index_of_a_low_order_series_is_still_readable():
 
 def test_descriptor_instances_and_from_ptr():
     d = Descriptor(6, 4)
-    live = list(Descriptor._owners_by_ptr.values())
+    live = list(_NativeDescriptor._owners_by_ptr.values())
     assert d._owner in live
     assert all(isinstance(x, _NativeDescriptor) for x in live)
     # the same C pointer always wraps to the same Python object
