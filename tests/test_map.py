@@ -121,7 +121,7 @@ def test_rejects_mixing_positional_and_named_components() -> None:
 
 def test_rejects_duplicate_descriptor() -> None:
     d = _descriptor()
-    with pytest.raises(TypeError, match='twice'):
+    with pytest.raises(ValueError, match='twice'):
         cast('Any', TpsaMap)(d, descriptor=d)
 
 

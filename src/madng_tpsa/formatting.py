@@ -335,17 +335,21 @@ def format_polynomial(
     if labels is None:
         labels = tpsa.descriptor.var_names + tpsa.descriptor.param_names
     coeffs, truncated = _select_coefficients(tpsa, max_terms, tol)
-    if style == 'table':
-        table = _create_table(labels, (), force_momenta)
-        _add_polynomial_rows(table, coeffs, coeff_spec=coeff_spec, truncated=truncated)
-        return table
-    if style == 'math':
-        return LatexExpression(
-            _format_expression(
+    match style:
+        case 'table':
+            table = _create_table(labels, (), force_momenta)
+            _add_polynomial_rows(table, coeffs, coeff_spec=coeff_spec, truncated=truncated)
+            return table
+        case 'math':
+            return LatexExpression(
+                _format_expression(
+                    coeffs, labels, style, coeff_spec, force_momenta, truncated=truncated
+                )
+            )
+        case _:
+            return _format_expression(
                 coeffs, labels, style, coeff_spec, force_momenta, truncated=truncated
             )
-        )
-    return _format_expression(coeffs, labels, style, coeff_spec, force_momenta, truncated=truncated)
 
 
 def _validate_limits(max_tpsa: int | None = None, max_terms: int | None = None) -> None:
@@ -375,18 +379,19 @@ def _format_expression(
     *,
     truncated: bool,
 ) -> str:
-    if style == 'unicode':
-        expression = _format_unicode(coeffs, labels, coeff_spec, force_momenta)
-    elif style == 'code':
-        if force_momenta != ():
-            warn_message = "Argument 'force_momenta' is not used when style='code'."
-            warn(warn_message, UserWarning, stacklevel=2)
-        expression = _format_code(coeffs, labels, coeff_spec)
-    elif style == 'math':
-        expression = _format_latex(coeffs, labels, coeff_spec, force_momenta)
-    else:
-        message = "Style must be 'unicode', 'code', 'math', or 'table'"
-        raise ValueError(message)
+    match style:
+        case 'unicode':
+            expression = _format_unicode(coeffs, labels, coeff_spec, force_momenta)
+        case 'code':
+            if force_momenta != ():
+                warn_message = "Argument 'force_momenta' is not used when style='code'."
+                warn(warn_message, UserWarning, stacklevel=2)
+            expression = _format_code(coeffs, labels, coeff_spec)
+        case 'math':
+            expression = _format_latex(coeffs, labels, coeff_spec, force_momenta)
+        case _:
+            message = "Style must be 'unicode', 'code', 'math', or 'table'"
+            raise ValueError(message)
     if not truncated:
         return expression
     ellipsis = r'\ldots' if style == 'math' else '...'

@@ -49,7 +49,7 @@ def test_reject_invalid_unit_directions_and_specifications():
             f.derivative(direction)  # type: ignore
     with pytest.raises(ValueError):
         f.derivative(orders=(0, 0))
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError):
         f.derivative(q, orders=(1, 0))
     with pytest.raises(TypeError):
         f.derivative(('q', 1.5))  # type: ignore

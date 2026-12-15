@@ -91,9 +91,6 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
     ) -> Tpsa | ComplexTpsa:
         return descriptor.constant(value)
 
-    def _post_init(self) -> None:
-        """Initialise subclass-specific state after the TPSAs are constructed."""
-
     @overload
     def __init__(
         self, descriptor: Descriptor, /, **named_components: Scalar | TpsaSeriesT
@@ -178,7 +175,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         if isinstance(components, Descriptor):
             if descriptor is not None:
                 err_mess = 'Descriptor specified twice'
-                raise TypeError(err_mess)
+                raise ValueError(err_mess)
             descriptor = components
             components = None
         if components is not None:
@@ -235,7 +232,6 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
             shape=(descriptor.num_vars,),
         )
         self._component_names = names
-        self._post_init()
 
     def _new_like(self, components: Sequence[TpsaSeriesT]) -> Self:
         return type(self)(components)
@@ -869,11 +865,11 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
             self, other, extend_left=True, extend_right=False
         )
         if complex_needed:
-            result = self.descriptor.complex_zero(order=self.descriptor.order)
+            result = left.descriptor.complex_zero(order=left.descriptor.order)
             protected_func = lib.madng_ctpsa_protected_map_scalar_pair_call
             func = lib.mad_ctpsa_fgrad
         else:
-            result = self.descriptor.zero(order=self.descriptor.order)
+            result = left.descriptor.zero(order=left.descriptor.order)
             protected_func = lib.madng_tpsa_protected_map_scalar_pair_call
             func = lib.mad_tpsa_fgrad
         status = protected_func(

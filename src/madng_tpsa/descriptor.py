@@ -85,8 +85,6 @@ class Descriptor:
 
     _owners_by_ptr: ClassVar[WeakValueDictionary[int, _NativeDescriptor]] = WeakValueDictionary()
     # Resolved lazily to avoid importing TPSA classes during Descriptor module import.
-    _real_tpsa_type: ClassVar[type[Tpsa] | None] = None
-    _complex_tpsa_type: ClassVar[type[ComplexTpsa] | None] = None
     _owner: _NativeDescriptor
     _ptr: Any
     var_names: tuple[str, ...]
@@ -197,17 +195,19 @@ class Descriptor:
         address = int(ffi.cast('uintptr_t', ptr))
         owner = Descriptor._owners_by_ptr.get(address)
         if var_names is None and param_names is None:
-            live = list(owner.instances.values()) if owner is not None else []
-            if len(live) == 1:
-                return live[0]
+            if owner is None:
+                err_mess = (
+                    'Unknown descriptor pointer: supply var_names= and param_names= explicitly.'
+                )
+                raise ValueError(err_mess)
+            live = list(owner.instances.values())
             if len(live) > 1:
                 err_mess = (
                     'Ambiguous descriptor pointer: multiple labelled views exist. '
                     'Supply var_names= and param_names= explicitly.'
                 )
                 raise ValueError(err_mess)
-            err_mess = 'Unknown descriptor pointer: supply var_names= and param_names= explicitly.'
-            raise ValueError(err_mess)
+            return live[0]
         if var_names is None or param_names is None:
             err_mess = 'Supply both var_names and param_names, or neither'
             raise ValueError(err_mess)
@@ -350,7 +350,6 @@ class Descriptor:
     @property
     def num_vars(self) -> int:
         """Number of variables (excluding parameters) supported by the descriptor."""
-        # from_ptr() verifies that labels agree with the native descriptor.
         return len(self.var_names)
 
     @property
@@ -519,36 +518,28 @@ class Descriptor:
 
     def zero(self, order: int | None = None) -> Tpsa:
         """Create a zero TPSA series on this descriptor."""
-        tpsa_type = Descriptor._real_tpsa_type
-        if tpsa_type is None:
-            from .tpsa import Tpsa
+        from .tpsa import Tpsa
 
-            tpsa_type = Tpsa
-            Descriptor._real_tpsa_type = tpsa_type
-        return tpsa_type(self, truncation_order=order)
+        return Tpsa(self, truncation_order=order)
 
     def complex_zero(self, order: int | None = None) -> ComplexTpsa:
         """Create a zero complex TPSA series on this descriptor."""
-        tpsa_type = Descriptor._complex_tpsa_type
-        if tpsa_type is None:
-            from .complex_tpsa import ComplexTpsa
+        from .complex_tpsa import ComplexTpsa
 
-            tpsa_type = ComplexTpsa
-            Descriptor._complex_tpsa_type = tpsa_type
-        return tpsa_type(self, truncation_order=order)
+        return ComplexTpsa(self, truncation_order=order)
 
     def polynomial(
         self,
         coeffs: Mapping[tuple[int, ...], SupportsFloat | SupportsComplex],
         *,
         order: int | None = None,
-        needs_complex: bool = False,
+        force_complex: bool = False,
     ) -> Tpsa | ComplexTpsa:
         """Create a scalar TPSA from monomial coefficients on this descriptor.
 
         Complex-valued coefficients select the complex TPSA representation.
         """
-        if needs_complex or any(
+        if force_complex or any(
             isinstance(value, (complex, np.complexfloating)) for value in coeffs.values()
         ):
             complex_result = self.complex_zero(order=order)

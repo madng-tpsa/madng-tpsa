@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from ._typing import (
+        ArraySequence,
         MapSeriesT,
         NormDefinition,
         Scalar,
@@ -117,7 +118,7 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     TpsaVectorField : Infinitesimal generators of transformations.
     """
 
-    __slots__ = '_params'
+    __slots__ = ('_params',)
     _params: tuple[TpsaSeries, ...]
 
     # ===================================
@@ -130,7 +131,13 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     ) -> Tpsa | ComplexTpsa:
         return descriptor.var(index, value)
 
-    def _post_init(self) -> None:
+    def __init__(
+        self,
+        components: Descriptor | ArraySequence[Scalar | TpsaSeriesT] | None = None,
+        descriptor: Descriptor | None = None,
+        **named_components: Scalar | TpsaSeriesT,
+    ) -> None:
+        super().__init__(components=components, descriptor=descriptor, **named_components)  # type: ignore
         params = tuple(self.descriptor.params())
         if self.is_complex:
             params = tuple(ComplexTpsa.from_tpsa(t) for t in params)

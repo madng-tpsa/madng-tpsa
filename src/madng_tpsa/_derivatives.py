@@ -57,7 +57,7 @@ def resolve_derivative_orders(
     if orders is not None:
         if wrt:
             err_mess = 'Cannot combine derivative directions with orders='
-            raise TypeError(err_mess)
+            raise ValueError(err_mess)
         if len(orders) != size:
             err_mess = f'Derivative orders must have length {size}'
             raise ValueError(err_mess)
