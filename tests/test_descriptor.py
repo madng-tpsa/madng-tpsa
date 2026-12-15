@@ -341,3 +341,112 @@ def test_descriptor_to_dict():
     # Test json serialisation
     desc4_copy2 = Descriptor.from_dict(json.loads(json.dumps(dct4)))
     assert desc4_copy2 is desc4
+
+
+def test_descriptor_equality_and_hash():
+    d = Descriptor(('x', 'px'), 4, param_names=('k1', 'k2'), param_order=2)
+    equivalent = (
+        Descriptor(['x', 'px'], 4, param_names=['k1', 'k2'], param_order=2),
+        Descriptor.from_ptr(d.ptr, var_names=d.var_names, param_names=d.param_names),
+        Descriptor.from_dict(json.loads(json.dumps(d.to_dict()))),
+    )
+    lookup = {d: 'original'}
+    for other in equivalent:
+        assert other is d
+        assert d == other
+        assert hash(d) == hash(other)
+        assert lookup[other] == 'original'
+    assert len({d, *equivalent}) == 1
+
+    # Each of these descriptors has different labels, but the same native algebra.
+    labelled = (
+        Descriptor(('y', 'px'), 4, param_names=('k1', 'k2'), param_order=2),
+        Descriptor(('px', 'x'), 4, param_names=('k1', 'k2'), param_order=2),
+        Descriptor(('x', 'px'), 4, param_names=('h', 'k2'), param_order=2),
+        Descriptor(('x', 'px'), 4, param_names=('k2', 'k1'), param_order=2),
+    )
+    for other in labelled:
+        assert other.ptr == d.ptr
+        assert other is not d
+        assert d != other
+
+    # The same labels do not imply equality if the native algebra differs.
+    different_orders = (
+        Descriptor(d.var_names, 5, param_names=d.param_names, param_order=2),
+        Descriptor(d.var_names, 4, param_names=d.param_names, param_order=1),
+        Descriptor(
+            d.var_names, 4, param_names=d.param_names, param_order=2, max_orders=(3, 4, 2, 2)
+        ),
+        Descriptor(
+            d.var_names, 4, param_names=d.param_names, param_order=2, max_orders=(4, 4, 1, 2)
+        ),
+    )
+    for other in different_orders:
+        assert other.ptr != d.ptr
+        assert d != other
+
+
+def test_descriptor_from_ptr_validates_labels():
+    d = Descriptor(('first', 'second'), 4, param_names=('knob',), param_order=2)
+    other = Descriptor.from_ptr(d.ptr, ('second', 'first'), ('knob',))
+    assert other.ptr == d.ptr
+    assert other.var_names == ('second', 'first')
+    assert Descriptor.from_ptr(d.ptr, d.var_names, d.param_names) is d
+    assert Descriptor.from_ptr(d.ptr, other.var_names, other.param_names) is other
+
+    with pytest.raises(ValueError, match='Ambiguous descriptor pointer'):
+        Descriptor.from_ptr(d.ptr)
+    with pytest.raises(ValueError, match='Supply both'):
+        Descriptor.from_ptr(d.ptr, var_names=d.var_names)
+    with pytest.raises(ValueError, match='Supply both'):
+        Descriptor.from_ptr(d.ptr, param_names=d.param_names)
+    with pytest.raises(ValueError, match='Native descriptor requires'):
+        Descriptor.from_ptr(d.ptr, ('first',), d.param_names)
+    with pytest.raises(ValueError, match='Native descriptor requires'):
+        Descriptor.from_ptr(d.ptr, d.var_names, ())
+    with pytest.raises(ValueError, match='both variable and parameter'):
+        Descriptor.from_ptr(d.ptr, d.var_names, ('first',))
+
+
+def test_descriptor_var_or_param_index():
+    d = Descriptor(('x', 'px'), 3, param_names=('k', 'h'))
+    for index, name in enumerate(('x', 'px', 'k', 'h'), start=1):
+        assert d.var_or_param_index(name) == index
+        assert d.var_or_param_index(index) == index
+    with pytest.raises(KeyError):
+        d.var_or_param_index('missing')
+    for index in (0, -1, 5):
+        with pytest.raises(ValueError, match='index out of range'):
+            d.var_or_param_index(index)
+    with pytest.raises(ValueError, match='one entry per parameter'):
+        d.params([1.0])
+
+
+@pytest.mark.parametrize('key', ['var_names', 'param_names', 'order', 'param_order', 'max_orders'])
+def test_descriptor_from_dict_requires_all_fields(key):
+    d = Descriptor(('x',), 3, param_names=('k',))
+    payload = d.to_dict()
+    del payload[key]
+    with pytest.raises(ValueError, match=f'Missing required key: {key}'):
+        Descriptor.from_dict(payload)
+
+
+@pytest.mark.parametrize(
+    'coeff, force_complex, cls',
+    [
+        (2.0, False, Tpsa),
+        (2.0, True, ComplexTpsa),
+        (2 + 3j, False, ComplexTpsa),
+        (np.complex128(2 + 3j), False, ComplexTpsa),
+    ],
+)
+def test_descriptor_polynomial(coeff, force_complex, cls):
+    d = Descriptor(('x', 'px'), 4, param_names=('k',), param_order=2)
+    coeffs = {(0, 0, 0): 1.0, (1, 0, 1): coeff, (0, 2, 0): -3.0}
+    result = d.polynomial(coeffs, order=2, force_complex=force_complex)  # type: ignore
+    assert type(result) is cls
+    assert result.descriptor is d
+    assert result.truncation_order == 2
+    assert result.monomial_coeffs() == coeffs
+    with pytest.raises(ValueError, match='degree exceeds TPSA order'):
+        d.polynomial(coeffs, order=1, force_complex=force_complex)  # type: ignore
