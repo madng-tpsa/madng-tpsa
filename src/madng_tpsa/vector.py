@@ -89,6 +89,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         index: int | str,  # noqa: ARG004
         value: Scalar,
     ) -> Tpsa | ComplexTpsa:
+        """Distinguish default behaviour for TpsaMap (identity) and TpsaVector (zero)."""
         return descriptor.constant(value)
 
     @overload
@@ -463,9 +464,12 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         """Evaluate the map Jacobian at a numerical phase-space/parameter point.
 
         By default evaluate at the origin (all variables and parameters zero).
-        The result has shape ``(num_outputs, num_inputs)``. The argument 'wrt'
-        (with respect to) can be used to specify which derivatives to include in
-        num_inputs: 'vars', 'params', or 'all'.
+        The result has shape ``(num_outputs, num_inputs)``. This is faster than
+        ``jacobian().evaluate()`` because it directly reads the TPSA first-order
+        coefficients.
+
+        The argument 'wrt' (with respect to) can be used to specify which
+        derivatives to include in num_inputs: 'vars', 'params', or 'all'.
         """
         if wrt == 'params' and self.num_params == 0:
             dtype = complex if self.is_complex else float

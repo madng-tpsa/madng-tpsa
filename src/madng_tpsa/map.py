@@ -129,6 +129,7 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     def _scalar_component(
         descriptor: Descriptor, index: int | str, value: Scalar
     ) -> Tpsa | ComplexTpsa:
+        """Distinguish default behaviour for TpsaMap (identity) and TpsaVector (zero)."""
         return descriptor.var(index, value)
 
     def __init__(
