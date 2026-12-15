@@ -25,9 +25,9 @@ def test_complex_variable_and_parameter_seeds():
     assert y.grad() == pytest.approx([0, 1])
     assert k.const_part == pytest.approx(3 - 4j)
     assert k.param_grad() == pytest.approx([1])
-    assert len(x) == 2
-    assert len(y) == 1
-    assert len(k) == 2
+    assert len(x.monomial_coeffs()) == 2
+    assert len(y.monomial_coeffs()) == 1
+    assert len(k.monomial_coeffs()) == 2
 
 
 def test_complex_coefficients_and_copy_are_independent():
@@ -53,7 +53,7 @@ def test_complex_series_coefficient_state_operations():
     assert t.degree == 0
 
     t.update({(0, 0): 1 + 2j, (2, 0): 3 - 4j})
-    assert len(t) == 2
+    assert len(t.monomial_coeffs()) == 2
 
     assert t[(2, 0)] == pytest.approx(3 - 4j)
     assert not t.is_zero()
@@ -370,7 +370,7 @@ def test_tpsa_arithmetic_dunder_dispatches_are_exhaustive():
     assert isinstance(+t, madng_tpsa.Tpsa)
     assert isinstance(-t, madng_tpsa.Tpsa)
     assert isinstance(abs(t), madng_tpsa.Tpsa)
-    assert repr(t).startswith('Tpsa(')
+    assert repr(t).startswith('<Tpsa(')
     assert t == t.copy()
     assert t != object()
     assert t.__lt__(Decimal('3'))
@@ -425,7 +425,7 @@ def test_complex_tpsa_arithmetic_dunder_dispatches_are_exhaustive():
     assert t.__rpow__(cast('Any', object())) is NotImplemented
     assert isinstance(+t, madng_tpsa.ComplexTpsa)
     assert isinstance(-t, madng_tpsa.ComplexTpsa)
-    assert repr(t).startswith('ComplexTpsa(')
+    assert repr(t).startswith('<ComplexTpsa(')
     assert t == t.copy()
     assert t != object()
     assert t.__array_ufunc__(np.add, 'reduce', t) is NotImplemented

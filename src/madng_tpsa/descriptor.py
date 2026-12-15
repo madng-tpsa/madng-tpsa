@@ -753,8 +753,8 @@ class Descriptor:
 
         if attrs.num_params:
             return (
-                f'Descriptor(var_names={self.var_names!r}, order={attrs.order}, '
-                f'param_names={self.param_names!r}, param_order={attrs.param_order})'
+                f'<Descriptor(var_names={self.var_names!r}, order={attrs.order}, '
+                f'param_names={self.param_names!r}, param_order={attrs.param_order})>'
             )
 
-        return f'Descriptor(var_names={self.var_names!r}, order={attrs.order})'
+        return f'<Descriptor(var_names={self.var_names!r}, order={attrs.order})>'

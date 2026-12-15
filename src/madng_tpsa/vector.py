@@ -340,7 +340,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         name = type(self).__name__
         components = self.format(max_tpsa=None, max_terms=3, style='unicode', tol=1e-16)
         components = components.replace('\n', ', ')
-        return f'{name}({components})'
+        return f'<{name}({components})>'
 
     # ==================
     # === Attributes ===

@@ -753,7 +753,7 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         if self.size > 3:
             components.append('...')
         formatted = ', '.join(components)
-        return f'{name}(shape={self.shape}, size={self.size}, components=[{formatted}])'
+        return f'<{name}(shape={self.shape}, size={self.size}, components=[{formatted}])>'
 
     def norm(self) -> float:
         """Return the native vector norm (sum of component coefficient norms)."""

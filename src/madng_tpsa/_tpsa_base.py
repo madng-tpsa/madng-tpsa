@@ -130,11 +130,12 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         cls, dct: dict[str | tuple[int, ...], Any], descriptor: Descriptor | None = None
     ) -> Self:
         """Instantiate a Tpsa from a dictionary representation."""
-        class_name = dct.get('__class__')
+        dct = dct.copy()
+        class_name = dct.pop('__class__', None)
         if cls.__name__ != class_name:
             err_mess = f'Wrong dict: expected class {cls.__name__}, got {class_name}'
             raise ValueError(err_mess)
-        desc_dict = dct.get('descriptor')
+        desc_dict = dct.pop('descriptor', None)
         if desc_dict is not None:
             desc_from_dict = Descriptor.from_dict(desc_dict)
             if descriptor is None:
@@ -148,24 +149,12 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
                 "explicitly with the argument 'Descriptor'."
             )
             raise ValueError(err_mess)
-        truncation_order = dct.get('truncation_order')
+        truncation_order = dct.pop('truncation_order', None)
         if truncation_order is None:
             err_mess = 'Truncation order is missing in the dictionary'
             raise ValueError(err_mess)
         instance = cls(descriptor=descriptor, truncation_order=truncation_order)
-        coeff_dict: dict[tuple[int, ...], _InputCoefficient] = {}
-        for monomial, coefficient in dct.items():
-            if monomial in ('__class__', 'descriptor', 'truncation_order'):
-                continue
-            if not isinstance(monomial, tuple) or not descriptor.is_valid_monomial(monomial):
-                err_mess = f'Invalid monomial: {monomial}'
-                raise ValueError(err_mess)
-            dim = descriptor.num_vars + descriptor.num_params
-            if not all(tt >= 0 for tt in monomial) or len(monomial) != dim:
-                err_mess = f'Invalid monomial: {monomial}'
-                raise ValueError(err_mess)
-            coeff_dict[monomial] = coefficient
-        instance.update(coeff_dict)
+        instance.update(dct)  # type: ignore
         return instance
 
     def to_json(
@@ -461,9 +450,6 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
     def __setitem__(self, monomial: Iterable[int], value: _InputCoefficient) -> None:
         self.set(monomial, value)
 
-    def __len__(self) -> int:
-        return len(self.monomial_coeffs())
-
     def __array_ufunc__(self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any) -> Any:
         """Map supported NumPy ufunc calls to the matching TPSA operations."""
         if method != '__call__' or kwargs:
@@ -654,4 +640,4 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
     def __repr__(self) -> str:
         """Return a compact, human-readable polynomial representation."""
         name = type(self).__name__
-        return f'{name}({self.format(max_terms=3, tol=1e-16)})'
+        return f'<{name}({self.format(max_terms=3, tol=1e-16)})>'
