@@ -55,12 +55,9 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
     and vector fields, without assigning either interpretation to
     the components.
 
-    Ownership follows ``TpsaTensor``: supplied scalar TPSAs are retained by
-    reference (unless real-to-complex promotion is needed). Named attributes,
-    integer indexing, ``components`` and ``named_components`` expose mutable
-    scalar objects. Vector-level ``const_part`` and ``set_coefficient()``
-    replace modified copies, whereas direct scalar mutation affects aliases.
-    Use ``copy()`` to obtain independent coefficient storage.
+    Ownership follows TpsaTensor: construction copies external components
+    by default; copy=False shares them. Named access and assignment operate
+    on the actual stored allocation. Basic views share coefficients.
 
     Examples
     --------
@@ -94,21 +91,36 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
 
     @overload
     def __init__(
-        self, descriptor: Descriptor, /, **named_components: Scalar | TpsaSeriesT
+        self,
+        descriptor: Descriptor,
+        /,
+        *,
+        copy: bool = True,
+        **named_components: Scalar | TpsaSeriesT,
     ) -> None: ...
     @overload
     def __init__(
-        self, components: ArraySequence[Scalar | TpsaSeriesT], descriptor: Descriptor | None = None
+        self,
+        components: ArraySequence[Scalar | TpsaSeriesT],
+        descriptor: Descriptor | None = None,
+        *,
+        copy: bool = True,
     ) -> None: ...
     @overload
     def __init__(
-        self, *, descriptor: Descriptor | None = None, **named_components: Scalar | TpsaSeriesT
+        self,
+        *,
+        descriptor: Descriptor | None = None,
+        copy: bool = True,
+        **named_components: Scalar | TpsaSeriesT,
     ) -> None: ...
 
     def __init__(
         self,
         components: Descriptor | ArraySequence[Scalar | TpsaSeriesT] | None = None,
         descriptor: Descriptor | None = None,
+        *,
+        copy: bool = True,
         **named_components: Scalar | TpsaSeriesT,
     ) -> None:
         """Construct a TPSA vector from its components.
@@ -218,10 +230,19 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
 
         # Construct components
         coords = []
+        # Promote real inputs only once; do not copy fresh defaults.
+        complex_needed = any(
+            isinstance(value, ComplexTpsa)
+            or (not isinstance(value, (Tpsa, SupportsFloat)) and isinstance(value, SupportsComplex))
+            for value in named_components.values()
+        )
         for nn in names:
             value = named_components.get(nn, 0.0)
             if isinstance(value, (Tpsa, ComplexTpsa)):
-                coords.append(value)
+                if complex_needed and isinstance(value, Tpsa):
+                    coords.append(ComplexTpsa.from_tpsa(value))
+                else:
+                    coords.append(value.copy() if copy else value)
             elif isinstance(value, (SupportsFloat, SupportsComplex)):
                 coords.append(self._scalar_component(descriptor, nn, value))
             else:
@@ -231,11 +252,12 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         super().__init__(
             components=cast('Sequence[TpsaSeriesT]', coords),
             shape=(descriptor.num_vars,),
+            copy=False,
         )
         self._component_names = names
 
     def _new_like(self, components: Sequence[TpsaSeriesT]) -> Self:
-        return type(self)(components)
+        return type(self)(components, copy=False)
 
     @classmethod
     def _parse_dict(
@@ -252,7 +274,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
     def from_dict(cls, dct: dict[str, Any]) -> Self:
         """Restore independent coefficients without modifying the input dictionary."""
         _, _, tpsa_flat = cls._parse_dict(dct)
-        return cls(tpsa_flat)
+        return cls(tpsa_flat, copy=False)
 
     def change_descriptor(
         self,
@@ -316,17 +338,44 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         return self._new_like(cast('Sequence[TpsaSeriesT]', components))
 
     def __getattr__(self, name: str) -> TpsaSeriesT:
-        """Return the actual mutable coordinate TPSA, not a copy.
-
-        Mutating it directly affects every alias of that scalar. A reference
-        retained before vector-level replacement still refers to the old TPSA.
-        """
+        """Return the actual mutable coordinate TPSA, not a copy."""
         try:
             names = object.__getattribute__(self, '_component_names')
             i = names.index(name)
             return object.__getattribute__(self, '_flat')[self._offset + i]
         except (AttributeError, ValueError):
             raise AttributeError(name) from None
+
+    def __setattr__(self, name, value):
+        # Class methods/properties win over colliding component names. Use
+        # string indexing for those components.
+        try:
+            names = object.__getattribute__(self, '_component_names')
+        except AttributeError:
+            names = ()
+        if name in names and not name.startswith('_') and not hasattr(type(self), name):
+            self[name] = value
+        else:
+            super().__setattr__(name, value)
+
+    def _normalise_key(self, key):
+        def index(name):
+            try:
+                return self.component_names.index(name)
+            except ValueError:
+                raise KeyError(name) from None
+
+        if isinstance(key, str):
+            return index(key)
+        if isinstance(key, (list, np.ndarray)):
+            arr = np.asarray(key)
+            if arr.dtype.kind in 'US' and arr.size:
+                return np.asarray([index(name) for name in arr.flat], dtype=np.intp).reshape(
+                    arr.shape
+                )
+        if isinstance(key, tuple):
+            return tuple(self._normalise_key(item) for item in key)
+        return key
 
     def _format_component_names(self) -> tuple[str, ...]:
         """Return the names of the vector's output coordinates."""
@@ -350,21 +399,12 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
 
     @property
     def components(self) -> tuple[TpsaSeriesT, ...]:
-        """Return a tuple of mutable scalar references in descriptor order.
-
-        The tuple itself is immutable, but its TPSAs are not. This is a
-        snapshot of the current references, not a live slot view.
-        """
+        """Return immutable references to the mutable stored components."""
         return self.flat
 
     @property
     def named_components(self) -> Mapping[str, TpsaSeriesT]:
-        """Return a read-only snapshot mapping names to mutable TPSA references.
-
-        The mapping cannot be reassigned, but its values can be mutated.
-        After a vector-level replacement, reacquire the mapping for the new
-        references. Use ``copy()`` for independent scalar values.
-        """
+        """Map names to the actual mutable, pointer-stable components."""
         return MappingProxyType(dict(zip(self.component_names, self.components, strict=True)))
 
     # =======================
@@ -413,38 +453,11 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         arr = self._monomial_rows(monomials)
         return self.components[idx].coefficient(arr)
 
-    def set_coefficient(
-        self,
-        component: str | int,
-        monomial: Sequence[int] | np.ndarray,
-        value: Scalar,
-    ) -> None:
-        """Set a coefficient by replacing a modified copy of the output TPSA.
-
-        Preserve the real/complex type. Shared-storage views observe the
-        replacement, but other containers and previously obtained scalar
-        references retain the original coefficients. This differs from
-        calling ``set()`` directly on a coordinate TPSA.
-        """
+    def set_coefficient(self, component, monomial, value) -> None:
+        """Set one coefficient (or batch) of a named output component in place."""
         idx = self._component_index(component)
         arr = self._monomial_rows(monomial)
-        if arr.ndim != 1:
-            err_mess = 'Exactly one monomial must be supplied'
-            raise ValueError(err_mess)
-        mono = tuple(int(v) for v in arr)
-        comp = self.components[idx].copy()  # copy-on-write
-        if isinstance(comp, Tpsa):
-            converted = complex(value)
-            if converted.imag != 0:
-                err_mess = 'Cannot assign a complex coefficient to a real TPSA map'
-                raise TypeError(err_mess)
-            comp.set(mono, converted.real)
-        elif isinstance(comp, ComplexTpsa):
-            comp.set(mono, value)
-        else:
-            err_mess = f'Unsupported TPSA component type: {type(comp).__name__}'
-            raise TypeError(err_mess)
-        self[idx] = comp
+        self.components[idx].set_coefficients(arr, value)
 
     def jacobian(self, *, wrt: DerivativeGroup = 'vars') -> TpsaTensor[TpsaSeriesT]:
         """Return the rank-two TPSA-valued Jacobian over selected inputs.
@@ -651,9 +664,8 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
     components, and unspecified components are zero.
 
     The constructor syntax and ownership rules are inherited from `TpsaVector`.
-    Explicit TPSA inputs are shared by reference; vector-level coefficient
-    setters replace modified copies. Direct mutations of scalar components
-    can affect external aliases. Use ``copy()`` for independent coefficients.
+    External inputs are copied by default. All mutations preserve component
+    allocations. Pass copy=False for explicit sharing.
 
     Examples
     --------
@@ -740,7 +752,10 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
                     [component * factors[i // 2] for i, component in enumerate(output)]
                 ),
             )
-        return cast('TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]', TpsaVectorField(output))
+        return cast(
+            'TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]',
+            TpsaVectorField(output, copy=False),
+        )
 
     def to_generator(
         self,
@@ -928,7 +943,7 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
     ) -> TpsaVector[Tpsa] | TpsaVector[ComplexTpsa]:
         """Component substitution of a vector field with a map."""
         # NEED to return a TpsaVector as this is substitution, not composition
-        return TpsaVector(super().compose(other, full_order=full_order).flat)
+        return TpsaVector(super().compose(other, full_order=full_order).flat, copy=False)
 
     # ====================
     # === Typing Casts ===

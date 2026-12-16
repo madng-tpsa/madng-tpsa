@@ -161,7 +161,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
             err_mess = 'Truncation order is missing in the dictionary'
             raise ValueError(err_mess)
         instance = cls(descriptor=descriptor, truncation_order=truncation_order)
-        instance.update(dct)  # type: ignore
+        instance.update(dct)
         return instance
 
     def to_json(
@@ -330,6 +330,273 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         if isinstance(self, ComplexTpsa):
             return 'mad_ctpsa', 'double _Complex[]', np.complex128
         return 'mad_tpsa', 'double[]', np.float64
+
+    def _prepare_assignment(self, value, *, truncate=False):
+        """Validate/convert a source without modifying the destination."""
+        from .complex_tpsa import ComplexTpsa
+        from .tpsa import Tpsa
+
+        if value is self:
+            return self
+        if not isinstance(value, _TpsaBase):
+            return self._coerce_coefficients(value).item()
+        if isinstance(self, Tpsa) and isinstance(value, ComplexTpsa):
+            if not value.imag().is_zero():
+                message = 'Cannot assign complex coefficients to a real TPSA'
+                raise TypeError(message)
+            value = value.real()
+        elif isinstance(self, ComplexTpsa) and isinstance(value, Tpsa):
+            value = ComplexTpsa.from_tpsa(value)
+        if value.descriptor is not self.descriptor or (
+            not truncate and value.degree > self.truncation_order
+        ):
+            value = value.change_descriptor(
+                self.descriptor,
+                truncate=truncate,
+                truncation_order=self.truncation_order,
+            )
+        return value
+
+    def _assign_prepared(self, value):
+        if value is self:
+            return
+        prefix, _, _ = self._native_array_spec()
+        if isinstance(value, _TpsaBase):
+            getattr(lib, prefix + '_copy')(value.ptr, self.ptr)
+        elif prefix == 'mad_tpsa':
+            lib.mad_tpsa_setval(self.ptr, value)
+        else:
+            lib.mad_ctpsa_setval_r(self.ptr, value.real, value.imag)
+
+    def copy_from(self, value, *, truncate=False) -> None:
+        """Assign a polynomial or constant without changing this allocation.
+
+        Match descriptor labels, never silently discard non-zero monomials
+        unless truncate=True, and preserve the destination coefficient type
+        and allocated order. A scalar replaces the whole polynomial.
+        """
+        self._assign_prepared(self._prepare_assignment(value, truncate=truncate))
+
+    def _coerce_coefficients(self, values):
+        _, _, dtype = self._native_array_spec()
+        values = np.asarray(values)
+        if dtype == np.float64 and np.iscomplexobj(values):
+            if np.any(values.imag != 0):
+                message = 'Cannot assign complex coefficients to a real TPSA'
+                raise TypeError(message)
+            values = values.real
+        return np.asarray(values, dtype=dtype)
+
+    def _normalise_coefficient_indices(self, indices):
+        prefix, _, _ = self._native_array_spec()
+        size = getattr(lib, prefix + '_len')(self.ptr, False)  # noqa: FBT003
+        if isinstance(indices, slice):
+            indices = np.arange(*indices.indices(size), dtype=np.intp)
+        indices = np.asarray(indices)
+        if indices.dtype.kind not in 'iu':
+            message = 'Coefficient indices must be integers'
+            raise TypeError(message)
+        if np.any(indices < 0) or np.any(indices >= size):
+            message = 'Coefficient index exceeds TPSA truncation order'
+            raise IndexError(message)
+        return indices.astype(np.intp, copy=False)
+
+    @staticmethod
+    def _coefficient_runs(indices):
+        """Yield contiguous runs in the supplied order (duplicates retained)."""
+        if len(indices):
+            start = 0
+            for end in range(1, len(indices)):
+                if indices[end] != indices[end - 1] + 1:
+                    yield start, end
+                    start = end
+            yield start, len(indices)
+
+    def get_coefficients_by_index(self, indices, *, method='auto'):
+        """Read native indices; auto groups contiguous runs, scalar forces singles.
+
+        method='block' requires one consecutive ascending block. Indices may
+        be an integer, array or slice. Returned numerical data are independent.
+        """
+        indices = self._normalise_coefficient_indices(indices)
+        prefix, ctype, dtype = self._native_array_spec()
+        flat = indices.ravel()
+        inverse = None
+        if method == 'auto' and flat.size > 1 and np.any(np.diff(flat) <= 0):
+            flat, inverse = np.unique(flat, return_inverse=True)
+        values = np.empty(flat.size, dtype=dtype)
+        runs = self._coefficient_runs(flat)
+        if method == 'scalar':
+            runs = ((i, i + 1) for i in range(len(flat)))
+        elif method == 'block':
+            if np.any(np.diff(flat) != 1):
+                message = 'Block method requires consecutive indices'
+                raise ValueError(message)
+            runs = ((0, len(flat)),) if len(flat) else ()
+        elif method != 'auto':
+            message = 'Expected method auto, scalar or block'
+            raise ValueError(message)
+        for lo, hi in runs:
+            if hi - lo == 1 and method != 'block':
+                if prefix == 'mad_tpsa':
+                    values[lo] = lib.mad_tpsa_geti(self.ptr, int(flat[lo]))
+                else:
+                    coefficient = ffi.new('double _Complex*')
+                    lib.mad_ctpsa_geti_r(self.ptr, int(flat[lo]), coefficient)
+                    values[lo] = complex(coefficient[0])
+            else:
+                getattr(lib, prefix + '_getv')(
+                    self.ptr, int(flat[lo]), hi - lo, ffi.from_buffer(ctype, values[lo:hi])
+                )
+        if inverse is not None:
+            values = values[inverse]
+        return values.item() if indices.ndim == 0 else values.reshape(indices.shape)
+
+    def _prepare_coefficient_write(self, indices, values, method):
+        indices = self._normalise_coefficient_indices(indices)
+        values = np.broadcast_to(self._coerce_coefficients(values), indices.shape)
+        if method not in ('auto', 'scalar', 'block'):
+            message = 'Expected method auto, scalar or block'
+            raise ValueError(message)
+        if method == 'block' and np.any(np.diff(indices.ravel()) != 1):
+            message = 'Block method requires consecutive indices'
+            raise ValueError(message)
+        indices = indices.ravel()
+        values = np.ascontiguousarray(values).ravel()
+        if method == 'auto' and indices.size > 1 and np.any(np.diff(indices) <= 0):
+            # Sort unique native indices, keeping each last supplied value.
+            unique, reverse_positions = np.unique(indices[::-1], return_index=True)
+            values = values[indices.size - 1 - reverse_positions]
+            indices = unique
+        return indices, values
+
+    def _write_coefficient_indices(self, indices, values, method):
+        prefix, ctype, _ = self._native_array_spec()
+        runs = self._coefficient_runs(indices)
+        if method == 'scalar':
+            runs = ((i, i + 1) for i in range(len(indices)))
+        elif method == 'block':
+            runs = ((0, len(indices)),) if len(indices) else ()
+        used_block = False
+        for lo, hi in runs:
+            if hi - lo == 1 and method != 'block':
+                idx, value = int(indices[lo]), values[lo].item()
+                if prefix == 'mad_tpsa':
+                    lib.mad_tpsa_seti(self.ptr, idx, 0.0, value)
+                else:
+                    lib.mad_ctpsa_seti_r(self.ptr, idx, 0.0, 0.0, value.real, value.imag)
+            else:
+                getattr(lib, prefix + '_setv')(
+                    self.ptr, int(indices[lo]), hi - lo, ffi.from_buffer(ctype, values[lo:hi])
+                )
+                used_block = True
+        if used_block:
+            getattr(lib, prefix + '_update')(self.ptr)
+
+    def set_coefficients_by_index(self, indices, values, *, method='auto') -> None:
+        """Set native coefficient indices in place; unselected terms are unchanged."""
+        indices, values = self._prepare_coefficient_write(indices, values, method)
+        self._write_coefficient_indices(indices, values, method)
+
+    def get_coefficients(self, monomials, *, method='auto'):
+        """Read one exponent vector or a batch of monomials."""
+        return self.get_coefficients_by_index(
+            self.descriptor.monomial_index(monomials), method=method
+        )
+
+    def set_coefficients(self, monomials, values, *, method='auto') -> None:
+        """Set one exponent vector or a batch of monomials in place."""
+        self.set_coefficients_by_index(
+            self.descriptor.monomial_index(monomials), values, method=method
+        )
+
+    set_coefficient = set_coefficients
+
+    @property
+    def linear_coefficients(self):
+        return self.get_coefficients_by_index(np.arange(1, 1 + self.descriptor.num_vars))
+
+    @linear_coefficients.setter
+    def linear_coefficients(self, values):
+        self.set_coefficients_by_index(np.arange(1, 1 + self.descriptor.num_vars), values)
+
+    @property
+    def linear_param_coefficients(self):
+        start = 1 + self.descriptor.num_vars
+        return self.get_coefficients_by_index(np.arange(start, start + self.descriptor.num_params))
+
+    @linear_param_coefficients.setter
+    def linear_param_coefficients(self, values):
+        start = 1 + self.descriptor.num_vars
+        self.set_coefficients_by_index(np.arange(start, start + self.descriptor.num_params), values)
+
+    def _inplace(self, other, op):
+        """Preserve the allocation and reject lossy descriptor adaptation."""
+        from .tpsa import Tpsa
+
+        if not isinstance(other, _TpsaBase):
+            integer_power = op == 'pow' and isinstance(other, (int, np.integer))
+            other = self._coerce_coefficients(other).item()
+            if integer_power:
+                other = int(other.real if isinstance(other, complex) else other)
+            if op in ('add', 'sub'):
+                increment = other if op == 'add' else -other
+                if isinstance(self, Tpsa):
+                    lib.mad_tpsa_seti(self.ptr, 0, 1.0, increment)
+                else:
+                    lib.mad_ctpsa_seti_r(self.ptr, 0, 1.0, 0.0, increment.real, increment.imag)
+                return self
+            if op in ('mul', 'div'):
+                if op == 'div' and other == 0:
+                    message = 'Division by zero scalar'
+                    raise ZeroDivisionError(message)
+                if isinstance(self, Tpsa):
+                    fn = lib.mad_tpsa_scl if op == 'mul' else lib.mad_tpsa_divn
+                    fn(self.ptr, other, self.ptr)
+                else:
+                    fn = lib.mad_ctpsa_scl_r if op == 'mul' else lib.mad_ctpsa_divn_r
+                    fn(self.ptr, other.real, other.imag, self.ptr)
+                return self
+        else:
+            other = self._prepare_assignment(other)
+            if op in ('add', 'sub'):
+                sign = 1.0 if op == 'add' else -1.0
+                if isinstance(self, Tpsa):
+                    lib.mad_tpsa_acc(other.ptr, sign, self.ptr)
+                else:
+                    lib.mad_ctpsa_acc_r(other.ptr, sign, 0.0, self.ptr)
+                return self
+            # The full descriptor algebra defines truncation for nonlinear
+            # arithmetic. For a smaller allocation, compute first and reject
+            # if the full result cannot be represented in that allocation.
+            if self.truncation_order == self.descriptor.order:
+                prefix, _, _ = self._native_array_spec()
+                fn = ffi.addressof(lib, prefix + '_' + op)
+                status = lib.madng_tpsa_protected_binary_call(fn, self.ptr, other.ptr, self.ptr)
+                if status:
+                    self._raise_mad_error()
+                return self
+        # Power by a scalar and nonlinear arithmetic with reduced order:
+        # use the existing protected/out-of-place implementation, then
+        # perform a checked copy. No replacement of the owning pointer.
+        result = getattr(self, '__' + ('truediv' if op == 'div' else op) + '__')(other)
+        self.copy_from(result)
+        return self
+
+    def __iadd__(self, other):
+        return self._inplace(other, 'add')
+
+    def __isub__(self, other):
+        return self._inplace(other, 'sub')
+
+    def __imul__(self, other):
+        return self._inplace(other, 'mul')
+
+    def __itruediv__(self, other):
+        return self._inplace(other, 'div')
+
+    def __ipow__(self, other):
+        return self._inplace(other, 'pow')
 
     def _coefficient_array(self) -> np.ndarray:
         """Return an independent dense array in native coefficient-index order."""
@@ -505,26 +772,14 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
             raise ValueError(message)
         return degree
 
-    def coefficient(
-        self,
-        monomials: Sequence[int] | Sequence[Sequence[int]] | np.ndarray,
-    ) -> _Coefficient | np.ndarray:
-        """Return one coefficient or an array of coefficients."""
-        monomial_arr = np.asarray(monomials, dtype=int)
+    def coefficient(self, monomials):
+        """Return one coefficient or a numerical array of coefficients."""
+        return self.get_coefficients(monomials)
 
-        if monomial_arr.ndim == 1:
-            return self.get(tuple(monomial_arr))
-
-        if monomial_arr.ndim == 2:
-            return np.array([self.get(tuple(row)) for row in monomial_arr])
-
-        message = 'Monomials must be one monomial or a two-dimensional batch'
-        raise ValueError(message)
-
-    def update(self, coeff_dict: dict[tuple[int, ...], _InputCoefficient]) -> None:
-        """Update the TPSA series from a dictionary of monomial coefficients."""
-        for monomial, coeff in coeff_dict.items():
-            self.set(monomial, coeff)
+    def update(self, coeff_dict):
+        """Update a batch of monomial coefficients in place."""
+        if coeff_dict:
+            self.set_coefficients(list(coeff_dict), list(coeff_dict.values()))
 
     def _check_monomial(self, monomial: list[int]) -> None:
         """Raise if ``monomial`` is invalid for this descriptor or series order."""

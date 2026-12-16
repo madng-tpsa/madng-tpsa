@@ -500,9 +500,9 @@ def test_coefficient_rejects_wrong_monomial_length_with_parameters():
         param_names=['k'],
     )
     x = descriptor.var('x')
-    with pytest.raises(ValueError, match='Monomial must have length 3'):
+    with pytest.raises(ValueError, match=r'Invalid monomial shape .*expected \(3,\) or \(n, 3\)'):
         x.coefficient((1, 0))
-    with pytest.raises(ValueError, match='Monomial must have length 3'):
+    with pytest.raises(ValueError, match=r'Invalid monomial shape .*expected \(3,\) or \(n, 3\)'):
         x.coefficient(
             [
                 (1, 0),

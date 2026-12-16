@@ -23,12 +23,12 @@ def test_transpose_is_view_and_flat_is_logical_order():
     _d, q, p, t = _example()
     u = t.T
     assert u.shape == (3, 2)
-    assert u[0, 0] is q
+    assert u[0, 0] is t[0, 0] and u[0, 0] is not q
     assert u[0, 1] is t[1, 0]
-    assert u[1, 0] is p
+    assert u[1, 0] is t[0, 1] and u[1, 0] is not p
     assert u.flat == (q, q - p, p, q * p, q + p, q**2)
     assert u.T.flat == t.flat
-    assert u.T._storage is t._storage
+    assert u.T._flat is t._flat
 
 
 def test_slices_ellipsis_reverse_and_new_axis():
@@ -46,16 +46,16 @@ def test_slices_ellipsis_reverse_and_new_axis():
         t.transpose(0, 0)
 
 
-def test_transpose_native_pointer_cache_invalidation_and_overlap():
+def test_transpose_native_pointer_cache_stability_and_overlap():
     d, q, p, t = _example()
     u = t.T
     before = u.pointer_array
     assert before[1] == ffi.cast('void*', t[1, 0].ptr)
     replacement = d.var('q') + 2 * p
     t[1, 0] = replacement
-    assert u[0, 1] is replacement
-    assert u.pointer_array[1] == ffi.cast('void*', replacement.ptr)
-    assert u.pointer_array is not before
+    assert u[0, 1] == replacement and u[0, 1] is not replacement
+    assert u.pointer_array[1] == ffi.cast('void*', t[1, 0].ptr)
+    assert u.pointer_array is before
     t[:, :] = t[:, ::-1]
     assert t[0, 0] == q + p
     assert t[0, 2] == q
@@ -113,7 +113,7 @@ def test_einsum_trace_inner_and_tensordot():
 
 def test_component_identity_not_polynomial_equality():
     _d, q, _p, t = _example()
-    assert q in t
+    assert t[0, 0] in t and q not in t
     assert q.copy() not in t
 
 

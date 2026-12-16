@@ -70,8 +70,8 @@ def test_constructor_accepts_flat_input_with_explicit_shape() -> None:
     a, b, c, e = _components(d, 4)
     tensor = TpsaTensor([a, b, c, e], shape=(2, 2))
     assert tensor.shape == (2, 2)
-    assert tensor[1, 0] is c
-    assert tensor[0, 1] is b
+    assert tensor[1, 0] == c and tensor[1, 0] is not c
+    assert tensor[0, 1] == b and tensor[0, 1] is not b
 
 
 @pytest.mark.parametrize(
@@ -122,7 +122,7 @@ def test_constructor_promotes_mixed_real_and_complex_and_preserves_inputs() -> N
     assert tensor.descriptor is d
     assert all(isinstance(t, ComplexTpsa) for t in tensor.flat)
     assert tensor[0] is not real
-    assert tensor[1] is complex_component
+    assert tensor[1] is not complex_component
     assert tensor.flat[0].get((1, 0, 0)) == 1
     assert isinstance(real, Tpsa)
 
@@ -137,16 +137,16 @@ def test_full_and_partial_indexing_and_iteration() -> None:
     assert view.shape == (2, 3)
     assert row.shape == (3,)
     assert view.descriptor is d
-    assert tensor[1, 0, 2] is parts[8]
-    assert tensor[1][0][2] is parts[8]
-    assert tensor[-1, -1, -1] is parts[-1]
-    assert tensor[cast('Any', (1, 0, np.int64(2)))] is parts[8]
+    assert tensor[1, 0, 2] == parts[8] and tensor[1, 0, 2] is not parts[8]
+    assert tensor[1][0][2] is tensor[1, 0, 2]
+    assert tensor[-1, -1, -1] is tensor[1, 1, 2]
+    assert tensor[cast('Any', (1, 0, np.int64(2)))] is tensor[1, 0, 2]
     assert len(tensor) == 2
     assert tuple(tensor[0].flat) == tuple(parts[:6])
     assert tuple(tensor[1].flat) == tuple(parts[6:])
     assert all(isinstance(v, TpsaTensor) for v in tensor)
-    assert parts[8] in view
-    assert parts[0] not in view
+    assert tensor.flat[8] in view
+    assert tensor.flat[0] not in view
 
 
 @pytest.mark.parametrize(
@@ -176,9 +176,9 @@ def test_setitem_updates_existing_views_and_native_pointer_array() -> None:
     replacement = d.var('tensor_x')
 
     tensor[1, 1] = replacement
-    assert tensor[1, 1] is replacement
-    assert view[1] is replacement
-    assert tensor[1, 1] is not old
+    assert tensor[1, 1] == replacement
+    assert view[1] is old is tensor[1, 1]
+    assert old is not replacement
     _assert_ptrs(tensor.pointer_array, tuple(tensor.flat))
     _assert_ptrs(view.pointer_array, tuple(view.flat))
 
@@ -189,7 +189,7 @@ def test_setitem_partial_and_overlapping_assignments() -> None:
     original_second = tuple(tensor[1].flat)
     tensor[0] = tensor[1]
     assert tuple(tensor[0].flat) == original_second
-    assert tensor[0, 0] is tensor[1, 0]
+    assert tensor[0, 0] is not tensor[1, 0]
     _assert_ptrs(tensor.pointer_array, tuple(tensor.flat))
 
 
@@ -198,10 +198,10 @@ def test_setitem_rejects_incompatible_values_without_mutation() -> None:
     tensor = TpsaTensor(_components(d, 4), shape=(2, 2))
     original = tuple(tensor.flat)
     with pytest.raises(TypeError):
-        tensor[0, 0] = cast('Any', d.complex_zero())
-    with pytest.raises(ValueError, match='[Dd]escriptor'):
+        tensor[0, 0] = cast('Any', d.constant(1j))
+    with pytest.raises(ValueError, match='variable or parameter'):
         different = Descriptor(var_names=('tensor_wrong_x', 'tensor_wrong_px'), order=4)
-        tensor[0, 0] = different.zero()
+        tensor[0, 0] = different.var(1)
     with pytest.raises(ValueError, match='[Ss]hape'):
         tensor[0] = TpsaTensor(_components(d, 3))
     assert tuple(tensor.flat) == original
@@ -411,8 +411,7 @@ def test_const_part_assignment_on_view_leaves_siblings_unchanged() -> None:
     view = tensor[1]
     view.const_part = [10, 20, 30]
     np.testing.assert_array_equal(tensor.const_part, [[0, 0, 0], [10, 20, 30]])
-    assert all(tensor.flat[i] is series[i] for i in range(3))
-    assert all(tensor.flat[i] is not series[i] for i in range(3, 6))
+    assert all(tensor.flat[i] is not series[i] for i in range(6))
     assert all(t.const_part == 0 for t in series)
 
 
@@ -458,9 +457,9 @@ def test_replace_tpsa_in_view_updates_original_native_pointer() -> None:
     replacement = d.var('tensor_x')
     view[0] = replacement
 
-    assert t[1, 0] is replacement
-    assert t.pointer_array[2] == ffi.cast('void*', replacement.ptr)
-    assert view.pointer_array[0] == ffi.cast('void*', replacement.ptr)
+    assert t[1, 0] == replacement and t[1, 0] is not replacement
+    assert t.pointer_array[2] == ffi.cast('void*', t.flat[2].ptr)
+    assert view.pointer_array[0] == ffi.cast('void*', t.flat[2].ptr)
 
 
 def test_compose_rank_two_with_params_and_complex_substitution() -> None:
@@ -573,7 +572,7 @@ def test_numpy_array_of_tpsas(*, complex_series: bool) -> None:
     assert tensor.is_complex is complex_series
 
     for actual, expected in zip(tensor.flat, components, strict=True):
-        assert actual is expected
+        assert actual == expected and actual is not expected
 
     np.testing.assert_allclose(
         tensor.evaluate([2, 3]),
@@ -599,9 +598,9 @@ def test_numpy_array_of_mixed_tpsas() -> None:
     assert tensor.is_complex
     assert all(isinstance(t, ComplexTpsa) for t in tensor.flat)
 
-    # The real component is promoted, the complex component is reused.
+    # The real component is promoted, the complex component is copied.
     assert tensor[0, 0] is not x
-    assert tensor[0, 1] is complex_px
+    assert tensor[0, 1] is not complex_px
 
     # Original TPSAs must remain unchanged.
     assert isinstance(x, Tpsa)
@@ -664,19 +663,16 @@ def test_advanced_indexing_storage() -> None:
     tensor = TpsaTensor(_components(d, 12), shape=(3, 4))
     selected = tensor[..., [3, 0, 3]]
     assert isinstance(selected, TpsaTensor)
-    assert selected._storage is not tensor._storage
-    assert selected[0, 0] is tensor[0, 3]
-    assert selected[0, 1] is tensor[0, 0]
-    assert selected[0, 2] is tensor[0, 3]
-    # Mutating the polynomial affects all references.
+    assert selected[0, 0] == tensor[0, 3]
+    assert selected[0, 0] is not tensor[0, 3]
+    assert selected[0, 0] is not selected[0, 2]
     selected[0, 0].const_part = 42
+    assert tensor[0, 3].const_part != 42
+    assert selected[0, 2].const_part != 42
+    shared = tensor.select((Ellipsis, [3, 0, 3]))
+    assert shared[0, 0] is tensor[0, 3] is shared[0, 2]
+    shared[0, 0].const_part = 42
     assert tensor[0, 3].const_part == 42
-    assert selected[0, 2].const_part == 42
-    # Replacing a reference does not affect the original tensor.
-    replacement = d.zero()
-    selected[0, 0] = replacement
-    assert selected[0, 0] is replacement
-    assert tensor[0, 3] is not replacement
     _assert_ptrs(selected.pointer_array, selected.flat)
     _assert_ptrs(tensor.pointer_array, tensor.flat)
 
@@ -776,9 +772,9 @@ def test_ellipsis_shared_storage() -> None:
     view = tensor[..., 2]
     assert isinstance(view, TpsaTensor)
     assert view.shape == (3,)
-    assert view[0] is parts[2]
-    assert view[1] is parts[6]
-    assert view[2] is parts[10]
+    assert view[0] is tensor[0, 2]
+    assert view[1] is tensor[1, 2]
+    assert view[2] is tensor[2, 2]
     replacement = d.var('tensor_x')
     view[1] = replacement
-    assert tensor[1, 2] is replacement
+    assert tensor[1, 2] == replacement and tensor[1, 2] is not replacement

@@ -146,46 +146,37 @@ print(
     tensor.truncate(2).shape,
     tensor.clear_order(1).shape,
 )
-# copy() isolates coefficients; subsequent component assignment introduces
-# aliases again. The tensor-level setter must not modify those external TPSAs.
+# Copies isolate coefficients; assignments preserve the target allocations.
 modifiable_tensor = tensor.copy()
+old = modifiable_tensor[0, 0]
 modifiable_tensor[0, 0] = q
 modifiable_tensor[1] = TpsaTensor([p, q])
-assert modifiable_tensor[1, 0] is tensor[0, 1] is p
+assert modifiable_tensor[0, 0] is old
 modifiable_tensor.const_part = 2.0
 assert q.const_part == p.const_part == k.const_part == 0.0
 np.testing.assert_array_equal(tensor.const_part, np.zeros((2, 2)))
-print('Tensor view assignment:', modifiable_tensor.const_part)
 
-# Basic views share slots; advanced selections have independent slots but
-# initially share the underlying TPSA objects. Tensor-level setters replace
-# copies, so a retained scalar is a reference to the previous polynomial.
 shared = TpsaTensor([[q, p], [q, p]])
 basic = shared[0]
-assert isinstance(basic, TpsaTensor)
 old_p = basic[1]
 basic.const_part = [1, 2]
-assert old_p is p and p.const_part == 0.0
-np.testing.assert_array_equal(shared.const_part, [[1, 2], [0, 0]])
+assert old_p is basic[1] and p.const_part == 0.0
 selected = shared[..., [1, 0, 1]]
-assert isinstance(selected, TpsaTensor)
-assert selected[0, 0] is shared[0, 1] is selected[0, 2]
 selected.const_part = 7
 np.testing.assert_array_equal(shared.const_part, [[1, 2], [0, 0]])
+shared.select((Ellipsis, [1])).const_part = 5
+np.testing.assert_array_equal(shared.const_part, [[1, 5], [0, 5]])
 
-# In contrast, direct scalar mutations affect every reference to that TPSA.
-# Use a private scalar here to avoid changing the algebraic variables q/p.
 private = q.copy()
-aliases = TpsaTensor([private, private])
+aliases = TpsaTensor([private, private], copy=False)
 objects = aliases.to_nparray()
 objects[0].const_part = 5
 assert aliases[1].const_part == private.const_part == 5
-objects[0] = p  # Array slot replacement is independent
+objects[0] = p
 assert aliases[0] is private
 isolated = aliases.copy()
 isolated[0].const_part = 9
 assert private.const_part == isolated[1].const_part == 5
-assert q.const_part == p.const_part == 0.0
 
 # Serialisation restores independent coefficients and does not consume payloads.
 payload = tensor.to_dict()
@@ -223,7 +214,7 @@ identity = TpsaMap(d)
 shared_map = TpsaMap([q, p])
 old_components = shared_map.named_components
 shared_map.set_coefficient('p', (0, 0, 0), 3.0)
-assert old_components['p'] is p and p.const_part == 0.0
+assert old_components['p'] is shared_map.p and p.const_part == 0.0
 assert shared_map.p == p + 3 and shared_map.p is not p
 map_ = TpsaMap(p=p + k, q=q + p**2)
 print('Named map order:', map_.component_names)

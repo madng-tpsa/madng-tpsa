@@ -50,7 +50,9 @@ def symplectic_unit_matrix(n: int) -> np.ndarray:
 def symplectic_unit_tensor(n: int, descriptor: Descriptor) -> TpsaTensor:
     """Canonical symplectic tensor for n phase-space variables."""
     s = symplectic_unit_matrix(n)
-    return TpsaTensor([[descriptor.constant(float(value)) for value in row] for row in s])
+    return TpsaTensor(
+        [[descriptor.constant(float(value)) for value in row] for row in s], copy=False
+    )
 
 
 def _matrix_norm(matrix: np.ndarray, norm: NormDefinition):
@@ -82,9 +84,8 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     values.
 
     The constructor syntax and ownership rules are inherited from `TpsaVector`.
-    Supplied TPSA components are retained by reference. Map-level coefficient
-    setters replace modified copies; direct mutations of a scalar component
-    affect all its aliases. Use ``copy()`` for independent coefficients.
+    Supplied components are copied by default. Pass copy=False to share
+    them. All coefficient and component assignments preserve native pointers.
 
     Examples
     --------
@@ -136,9 +137,13 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         self,
         components: Descriptor | ArraySequence[Scalar | TpsaSeriesT] | None = None,
         descriptor: Descriptor | None = None,
+        *,
+        copy: bool = True,
         **named_components: Scalar | TpsaSeriesT,
     ) -> None:
-        super().__init__(components=components, descriptor=descriptor, **named_components)  # type: ignore
+        super().__init__(
+            components=components, descriptor=descriptor, copy=copy, **named_components
+        )  # type: ignore
         params = tuple(self.descriptor.params())
         if self.is_complex:
             params = tuple(ComplexTpsa.from_tpsa(t) for t in params)
@@ -539,7 +544,7 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         )
         if status:
             self.flat[0]._raise_mad_error()
-        field = TpsaVectorField(result)
+        field = TpsaVectorField(result, copy=False)
         if validate:
             # Compare against `left`, not self: a supplied initial guess can
             # trigger descriptor alignment or real-to-complex promotion.
@@ -590,7 +595,7 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         left, right, _ = _align_descriptors(
             self, function, extend_left=True, extend_right=False, allow_var_reordering=True
         )
-        return TpsaTensor([right]).compose(left, full_order=full_order).flat[0]
+        return TpsaTensor([right], copy=False).compose(left, full_order=full_order).flat[0]
 
     def to_complex(self) -> TpsaMap[ComplexTpsa]:
         """Promote the components, preserving the TpsaMap container. Only for typing."""

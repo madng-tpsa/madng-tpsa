@@ -6,19 +6,13 @@ TpsaVector
 Ownership and mutation
 ----------------------
 
-Vectors, maps and vector fields share the :ref:`tpsa-ownership` rules.
-Construction and ordinary assignment retain mutable TPSA references.
-``components``, ``named_components`` and named attributes expose those
-scalars directly; the tuple or mapping being read-only is not a guarantee
-of coefficient independence. The mapping is a snapshot, not a live view
-of slots.
-
-Prefer vector-level ``set_coefficient()`` and ``const_part`` assignment when
-changing a vector: these copy the affected polynomials before replacing
-slots, leaving external scalar aliases unchanged. A basic tensor slice
-shares the vector's slots, while an advanced slice has independent slots.
-Use ``copy()`` for independent polynomials, including when you intend to
-modify a scalar obtained by indexing or by name.
+Vectors, maps and vector fields share :ref:`tpsa-ownership`. Construction
+copies external components unless ``copy=False``. Named and numeric access
+return the stored scalar; all assignments modify its polynomial in place.
+For component names use either ``v.q`` or ``v['q']``. Basic views share
+allocations, advanced indexing copies values, and ``select`` allows explicit
+sharing. Bulk coefficients and writable linear coefficient arrays are
+inherited from :class:`~madng_tpsa.tensor.TpsaTensor`.
 
 Polynomial substitution
 -----------------------

@@ -173,7 +173,7 @@ def test_empty_index_tuple_rejected_but_ellipsis_kept() -> None:
     assert all_view.flat == tensor.flat
 
 
-def test_pointer_arrays_retain_length_and_refresh_from_sibling_mutation() -> None:
+def test_pointer_arrays_remain_stable_after_sibling_mutation() -> None:
     d = Descriptor(var_names=('quirk_q', 'quirk_p'), order=4)
     q, p = d.vars()
     tensor = TpsaTensor([[q, p], [q + p, q - p]])
@@ -184,13 +184,20 @@ def test_pointer_arrays_retain_length_and_refresh_from_sibling_mutation() -> Non
     transposed = tensor.T
     assert len(transposed.pointer_array) == 4
     original = transposed.pointer_array
-    assert original[1] == ffi.cast('void*', tensor.flat[2].ptr)
+    parent_array = tensor.pointer_array
+    row_array = row.pointer_array
+    component = tensor.flat[2]
+    ptr = ffi.cast('void*', component.ptr)
+    assert original[1] == ptr
     replacement = d.var('quirk_q') + 2 * p
     tensor[1, 0] = replacement
     assert len(transposed.pointer_array) == 4
-    assert transposed.pointer_array is not original
-    assert transposed.pointer_array[1] == ffi.cast('void*', replacement.ptr)
-    assert tensor.pointer_array[2] == ffi.cast('void*', replacement.ptr)
+    assert transposed.pointer_array is original
+    assert tensor.pointer_array is parent_array
+    assert row.pointer_array is row_array
+    assert transposed.pointer_array[1] == tensor.pointer_array[2] == ptr
+    assert tensor[1, 0] is transposed[0, 1] is component
+    assert component == replacement and component is not replacement
 
 
 def test_composition_aligns_permuted_variables_by_label() -> None:

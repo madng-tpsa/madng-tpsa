@@ -142,6 +142,8 @@ CDEF = """
     void mad_ctpsa_derivm(const void* a, void* c, int n, const unsigned char* m);
     void mad_ctpsa_poisbra(const void* a, const void* b, void* c, int nv);
 
+    void mad_tpsa_acc(const void* a, double v, void* c);
+    void mad_ctpsa_acc_r(const void* a, double re, double im, void* c);
     void mad_tpsa_scl(const void* a, double v, void* c);
     void mad_tpsa_divn(const void* a, double v, void* c);
     void mad_tpsa_inv(const void* a, double v, void* c);

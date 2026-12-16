@@ -63,170 +63,72 @@ substantial memory.
 Ownership, aliasing and mutation
 --------------------------------
 
-.. warning::
+A TPSA is a mutable polynomial with a stable native allocation. Public
+construction copies each supplied polynomial, including repeated inputs.
+Pass ``copy=False`` to share the original mutable TPSAs explicitly (real to
+complex promotion still creates an allocation). Internally computed results
+adopt their fresh components without a second copy.
 
-   A TPSA is a **mutable** scalar polynomial backed by a native allocation.
-   A tensor is a collection of references to these scalars. A new tensor does
-   not necessarily contain new polynomials. Accidentally mutating a shared
-   phase-space variable or parameter can silently affect later algebra.
-
-There are two independent kinds of sharing:
-
-* **Storage sharing:** basic indexing (when it returns a tensor), slicing and
-  transposition share the slots holding component references. Replacing a
-  slot is visible through all views of that storage.
-* **Scalar sharing:** separate containers or slots may refer to the same
-  mutable TPSA. Directly changing that scalar changes every alias, even if the
-  containers have independent storage.
-
-The following rules also apply to :doc:`tpsa_vector`, :doc:`tpsa_map` and
-:doc:`tpsa_vector_field`. Here ``q`` and ``p`` are scalar TPSAs and ``t`` is
-an arbitrary tensor with enough dimensions for the illustrated indexing.
-
-.. list-table:: Ownership of common operations
-   :header-rows: 1
-   :widths: 38 27 35
-
-   * - Operation
-     - Tensor slots
-     - Scalar coefficients
-   * - ``TpsaTensor([q, p])``
-     - New storage
-     - Shared with supplied inputs
-   * - ``t[i]`` (scalar result)
-     - Not applicable
-     - Actual stored scalar
-   * - ``t[:, i]``, ``t[..., i]`` (non-scalar), ``t.T``
-     - Shared with parent
-     - Shared with parent
-   * - ``t[..., [2, 0, 2]]``
-     - New storage
-     - Shared with selected source scalars
-   * - ``t.flat``, ``t.to_nparray()``
-     - Snapshot of references
-     - Shared with source scalars
-   * - ``t[i] = q``
-     - Replaces selected slot
-     - Stores reference to RHS
-   * - ``t.const_part = value``
-     - Replaces selected slots
-     - New TPSAs for selected slots
-   * - ``v.set_coefficient(...)``
-     - Replaces one slot
-     - New TPSA for that slot
-   * - ``t.copy()``, ``copy.copy(t)``, ``copy.deepcopy(t)``
-     - New storage
-     - Independent scalar per slot
-
-Construction and assignment
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Explicit scalar inputs are not copied, for performance. Repeated inputs
-can alias one another. In mixed real/complex construction, real inputs are
-promoted into newly allocated complex TPSAs; already complex inputs are
-retained by reference. Numerical/default components of vectors and maps
-are newly constructed.
+Basic indexing and transposition share allocations. Advanced indexing follows
+NumPy numerical-array semantics: it copies polynomial values, including each
+occurrence of a repeated index. Direct assignment through advanced indexing
+writes to the original; it does not first retrieve a copy.
 
 .. code-block:: python
 
-   a = TpsaTensor([q, p])
-   assert a[0] is q
-   b = a.copy()
-   assert b[0] is not q
-   b[0] = q                 # Introduces a new alias, even after copy()
-   assert b[0] is a[0]
+   t = TpsaTensor([q, p])
+   assert t[0] is not q
+   old = t[0]
+   t[0] = 5                    # constant polynomial, not just its constant term
+   assert t[0] is old
+   t[0].const_part = 2         # preserves all nonconstant coefficients
+   t[[0, 1]].const_part = 3    # changes a temporary independent tensor
+   t.select([0, 1]).const_part = 3  # changes t
+   t[[0, 1]] = t[::-1]         # modifies t, including overlapping assignments
 
-A basic view shares slot replacements with its parent. An advanced selection
-is a new container with shared scalar references, like a NumPy object array.
-Advanced indexing preserves selection order and repeated indices, but empty
-selections are not supported. Assigning directly to ``a[[1, 0]]`` changes
-``a``; assigning to a variable previously obtained as ``a[[1, 0]]`` changes
-only that independent container's slots.
+``select(key, copy=False)`` supports the same indices as ordinary indexing;
+``copy=True`` forces independent polynomial values for any selection. With
+explicit sharing, repeated indices alias; conflicting assignments are applied
+in logical row-major order, with the last write taking precedence.
 
-Tensor-level setters versus scalar mutation
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Assignments preserve the destination descriptor, allocated order, type and
+native pointer. Descriptor labels are matched automatically; loss of nonzero
+terms raises an error. For explicit truncation, use scalar
+``copy_from(source, truncate=True)``. ``copy()`` always isolates each logical
+component. The descriptor itself is shared and immutable.
 
-Tensor-level setters use copy-on-modification: they copy each affected
-polynomial, modify the copy and replace the corresponding slot. This is
-not automatic copy-on-write for every scalar operation. It protects the
-original scalars without forcing expensive copies on construction, reads,
-view creation or ordinary component assignment.
-
-.. code-block:: python
-
-   t = TpsaTensor([[q, p], [q, p]])
-   t[0].const_part = [1, 2]      # Basic view: updates the first row
-   assert t[0, 0] == q + 1
-   assert t[0, 1] == p + 2
-   assert t[1, 0] is q         # Untouched slot still aliases q
-   assert q.const_part == p.const_part == 0
-
-   selection = t[..., [1, 0, 1]]
-   selection.const_part = 7     # Changes only selection's slots
-   assert t[0, 1] == p + 2
-
-   repeated = TpsaTensor([q, q])
-   repeated.const_part = [3, 4]
-   assert repeated[0] == q + 3 and repeated[1] == q + 4
-   assert q.const_part == 0
-
-   # Direct scalar mutation intentionally bypasses tensor protection.
-   scalar = q.copy()
-   a = TpsaTensor([scalar, scalar])
-   a[0].const_part = 9
-   assert a[1].const_part == scalar.const_part == 9
-
-   # A previously obtained scalar is not a live handle to the tensor slot.
-   old = a[0]
-   a.const_part = [1, 2]
-   assert old.const_part == 9
-   assert a[0] is not old
-
-The same direct-mutation warning applies to scalar ``set()``, ``update()``,
-``clear()`` and scalar coefficient assignment (``scalar[monomial] = value``).
-A read-only tuple or mapping does not make the TPSAs inside immutable.
-Use tensor-level setters when modifying a container; use scalar copies before
-mutating a retrieved scalar if you need independence.
-
-Copying, arrays and lifetime
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``copy()`` allocates independent native TPSAs for every logical slot (even
-repeated input references), preserves the built-in container type and shares
-the common descriptor (treat descriptor metadata as shared and do not
-modify it in place). Python's ``copy.copy()`` and ``copy.deepcopy()`` use
-this same polynomial-copy convention, rather than copying native pointer
-wrappers. Internal scalar alias relationships are not reproduced in a tensor
-copy. Assignment of Python names (``b = a``) does not copy anything.
-
-``flat``, ``components`` and ``named_components`` are snapshots of references,
-not live handles to storage slots. Reacquire them after a tensor-level setter
-or component assignment. ``to_nparray()`` returns a NumPy object array:
-reassigning its entries does not affect tensor slots, but mutating a TPSA
-inside the array affects all references to that scalar. ``array.copy()``
-is shallow for an object array; use ``t.copy().to_nparray()`` to isolate
-coefficients. ``to_dict()`` creates a coefficient payload and ``from_dict()``
-restores independent polynomials without consuming the caller's dictionary.
-The numeric ``const_part`` getter, in contrast, returns an
-independent NumPy array; changing it alone does not update the tensor.
+``flat``, ``components``, ``named_components`` and ``to_nparray()`` expose
+references to actual mutable scalars. Assigning to the NumPy object array
+itself does not assign to the tensor; mutating an object inside it does.
+Numeric coefficient getters return independent NumPy arrays. Use
+``t.copy().to_nparray()`` to isolate the polynomial values.
 
 .. warning::
 
    Native ``ptr``, ``pointer_array`` and ``pointer_array_with_params`` values
-   are borrowed, not ownership transfers. Keep their owning Python objects
-   alive during native calls. Reacquire pointer arrays after any slot
-   replacement, including ``const_part`` and ``set_coefficient()``. Old packed
-   arrays may contain dangling pointers; holding a raw CFFI array does not
-   keep the TPSA allocations alive. Never free these pointers or write pointer
-   array entries. Direct native coefficient writes affect shared scalar
-   objects and bypass tensor-level protection. The map's appended parameter
-   identities must be treated as read-only.
+   are borrowed. Keep the corresponding Python owner (and any temporary
+   pointer array) alive for native use. Coefficient updates and polynomial
+   assignment never replace component pointers. Never free pointers or
+   modify pointer-array entries. Map parameter identities are read-only.
+   ``Tpsa.from_ptr()`` and ``ComplexTpsa.from_ptr()`` retrieve registered
+   wrappers; adopt only genuinely unwrapped allocations with
+   ``become_owner=True`` and an explicit labelled descriptor.
 
-   ``Tpsa.from_ptr()`` and ``ComplexTpsa.from_ptr()`` return an existing wrapper
-   when one is registered. To adopt a genuinely new, unwrapped native allocation,
-   supply both ``become_owner=True`` and its labelled ``descriptor``. Never create another
-   owner of a borrowed pointer. A native descriptor pointer does not identify
-   a unique labelled Python descriptor.
+Bulk coefficients
+~~~~~~~~~~~~~~~~~
+
+``get_coefficients(monomials)`` and ``set_coefficients(monomials, values)``
+accept a monomial or a batch of exponent vectors. Numerical arrays have shape
+``tensor.shape + (number_of_monomials,)`` for a batch, or ``tensor.shape``
+for one monomial. Values broadcast to that shape. For repeated operations,
+precompute ``descriptor.monomial_index(monomials)`` and use
+``get_coefficients_by_index`` / ``set_coefficients_by_index``. These accept
+native coefficient indices or a slice. ``method='auto'`` groups consecutive
+indices into native block operations; ``method='scalar'`` forces individual
+calls and ``method='block'`` requires one contiguous ascending block. No
+coefficient writes replace a TPSA. ``linear_coefficients`` and
+``linear_param_coefficients`` are writable numerical arrays, with the last
+axis indexing the variables or parameters respectively.
 
 Storage and conversion
 ----------------------
@@ -243,7 +145,7 @@ Storage and conversion
    evaluated = tensor.evaluate((1., 2.), param_values=(3.,))
 
 ``const_part`` can be assigned using scalar broadcasting or a NumPy array
-matching ``shape``. It replaces modified copies as described in
+matching ``shape``. It updates existing coefficients in place; see
 :ref:`tpsa-ownership`. ``homogeneous()``, ``truncate()`` and ``clear_order()``
 return new tensors. ``change_descriptor()`` converts component polynomials
 to a compatible descriptor.
@@ -535,12 +437,11 @@ Strided views and tensor contractions
 
 Basic slicing, negative steps, ``None``, ellipsis, ``transpose()``,
 ``swapaxes()`` and ``.T`` produce shared-storage views without copying TPSAs.
-Integer-list/array indexing and Boolean array masks produce independent
-storage with shared scalar references; see :ref:`tpsa-ownership`.
+Integer-list/array indexing and Boolean masks copy polynomial values.
+Use ``select(..., copy=False)`` for explicit sharing; see :ref:`tpsa-ownership`.
 The ``flat`` property enumerates a view in logical row-major order, even
 when its backing storage is noncontiguous. Native kernels receive a packed
-pointer array for noncontiguous views. Cache entries are invalidated when
-components are replaced. ``x in tensor`` tests *object identity*, not
+pointer array for noncontiguous views. These pointers remain stable. ``x in tensor`` tests *object identity*, not
 polynomial equality.
 
 Use ``@`` for rank-one/rank-two matrix multiplication, ``inner()`` for

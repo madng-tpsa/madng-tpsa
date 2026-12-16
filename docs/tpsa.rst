@@ -180,6 +180,25 @@ Formatting
 notebooks (and raw LaTeX in a terminal). See :doc:`formatting` for coefficient
 precision, action and phasor notation, and display options.
 
+In-place mutation and bulk coefficients
+---------------------------------------
+
+``a.copy_from(b)`` assigns polynomial values while preserving the descriptor,
+allocated order, and native pointer of ``a``. ``a.copy_from(5)`` replaces the
+entire polynomial with a constant; ``a.const_part = 5`` changes only its
+constant coefficient. In-place arithmetic (``+=``, ``-=``, ``*=``, ``/=``,
+``**=``) retains the destination allocation. A descriptor conversion that
+would lose nonzero terms is rejected; explicit assignment truncation requires
+``copy_from(..., truncate=True)``. Ordinary arithmetic still truncates to the
+algebra defined by the descriptor.
+
+Use ``get_coefficients`` and ``set_coefficients`` with monomial exponent
+vectors, or the corresponding ``*_by_index`` methods for precomputed native
+indices. ``method='auto'`` chooses individual or contiguous native calls;
+``'scalar'`` and ``'block'`` give explicit control. The numerical arrays
+``linear_coefficients`` and ``linear_param_coefficients`` can be read or set
+without changing the pointer or unrelated coefficients.
+
 API reference
 -------------
 

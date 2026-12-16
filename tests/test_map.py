@@ -143,16 +143,17 @@ def test_mapping_accessors_track_component_replacement() -> None:
     d = _descriptor()
     m = TpsaMap(d)
     replacement = d.var('maptest_x') * 2
+    old = m[0]
     m[0] = replacement
 
     assert m.component_names == d.var_names
     assert tuple(m.named_components.keys()) == d.var_names
     assert tuple(m.named_components.values()) == m.flat
-    assert dict(m.named_components.items())['maptest_x'] is replacement
-    assert m.named_components['maptest_x'] is replacement
-    assert m.maptest_x is replacement
-    assert m[0] is replacement
-    assert m.pointer_array[0] == ffi.cast('void*', replacement.ptr)
+    assert dict(m.named_components.items())['maptest_x'] is old
+    assert m.named_components['maptest_x'] is old
+    assert m.maptest_x is old
+    assert m[0] is old and old == replacement
+    assert m.pointer_array[0] == ffi.cast('void*', old.ptr)
 
 
 def test_repr_mentions_components_and_does_not_raise() -> None:
@@ -377,7 +378,8 @@ def test_coordinates_read_only_and_snapshot_semantics() -> None:
     replacement = d.var('maptest_x') * 3
     mapping[0] = replacement
     assert original['maptest_x'] is not replacement
-    assert mapping.named_components['maptest_x'] is replacement
+    assert mapping.named_components['maptest_x'] is original['maptest_x']
+    assert mapping['maptest_x'] == replacement
     assert mapping.named_components['maptest_x'].descriptor is d
 
 
@@ -406,8 +408,8 @@ def test_map_coefficient_validates_coordinates_and_monomials() -> None:
         mapping.set_coefficient(0, cast('Any', (0.5, 0.0)), 1.0)
     with pytest.raises(ValueError, match='monomial'):
         mapping.set_coefficient(0, (-1, 0), 1.0)
-    with pytest.raises(ValueError, match='Exactly one monomial'):
-        mapping.set_coefficient(0, cast('Any', [(1, 0), (0, 1)]), 1.0)
+    mapping.set_coefficient(0, [(1, 0), (0, 1)], [1.0, 2.0])
+    np.testing.assert_array_equal(mapping.coefficient(0, [(1, 0), (0, 1)]), [1.0, 2.0])
 
 
 def test_map_set_coefficient_real_and_complex_values() -> None:
