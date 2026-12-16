@@ -120,7 +120,7 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     """
 
     __slots__ = ('_params',)
-    _params: tuple[TpsaSeries, ...]
+    _params: tuple[TpsaSeries, ...] | None
 
     # ===================================
     # === Construction and Access API ===
@@ -144,10 +144,9 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         super().__init__(
             components=components, descriptor=descriptor, copy=copy, **named_components
         )  # type: ignore
-        params = tuple(self.descriptor.params())
-        if self.is_complex:
-            params = tuple(ComplexTpsa.from_tpsa(t) for t in params)
-        self._params = params
+        # Tracking and numerical coefficient extraction never need parameter
+        # identities. Allocate them only for native symbolic map operations.
+        self._params = None
 
     # ==================
     # === Attributes ===
@@ -162,7 +161,13 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         Treat the appended parameter identities as read-only: native writes
         would corrupt subsequent symbolic map operations.
         """
-        return ffi.new('void*[]', [t.ptr for t in (*self.flat, *self._params)])
+        params = self._params
+        if params is None:
+            params = tuple(self.descriptor.params())
+            if self.is_complex:
+                params = tuple(ComplexTpsa.from_tpsa(t) for t in params)
+            self._params = params
+        return ffi.new('void*[]', [t.ptr for t in (*self.flat, *params)])
 
     # ======================
     # === Map Operations ===

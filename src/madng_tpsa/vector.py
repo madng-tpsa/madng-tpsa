@@ -492,12 +492,10 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
                 err_mess = 'Unknown differentiation direction'
                 raise ValueError(err_mess)
             if wrt == 'vars':
-                return np.asarray([tpsa.grad() for tpsa in self.components])
+                return self.linear_coefficients
             if wrt == 'params':
-                return np.asarray([tpsa.param_grad() for tpsa in self.components])
-            return np.asarray(
-                [np.concatenate((tpsa.grad(), tpsa.param_grad())) for tpsa in self.components]
-            )
+                return self.linear_param_coefficients
+            return self._get_linear_coefficients(1, self.num_vars + self.num_params)
         if var_values is None:
             var_values = [0.0] * self.num_vars
         if param_values is None:

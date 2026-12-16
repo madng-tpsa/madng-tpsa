@@ -512,23 +512,60 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
 
     set_coefficient = set_coefficients
 
+    def _read_linear_block(self, start: int, values: np.ndarray) -> None:
+        """Read a known contiguous first-order block into a numerical buffer."""
+        if values.size:
+            prefix, ctype, _ = self._native_array_spec()
+            getattr(lib, prefix + '_getv')(
+                self.ptr, start, values.size, ffi.from_buffer(ctype, values)
+            )
+
+    def _validate_linear_write(self, count: int) -> None:
+        # All descriptor variables and parameters have a positive order cap.
+        # setv silently discards coefficients above the allocation order.
+        if count and self.truncation_order < 1:
+            message = 'Coefficient index exceeds TPSA truncation order'
+            raise IndexError(message)
+
+    def _write_linear_block(self, start: int, values: np.ndarray) -> None:
+        """Write a prevalidated, contiguous block and update native degree bounds."""
+        if values.size:
+            prefix, ctype, _ = self._native_array_spec()
+            getattr(lib, prefix + '_setv')(
+                self.ptr, start, values.size, ffi.from_buffer(ctype, values)
+            )
+            getattr(lib, prefix + '_update')(self.ptr)
+
+    def _get_linear_coefficients(self, start: int, count: int) -> np.ndarray:
+        _, _, dtype = self._native_array_spec()
+        values = np.empty(count, dtype=dtype)
+        self._read_linear_block(start, values)
+        return values
+
+    def _set_linear_coefficients(self, start: int, count: int, values) -> None:
+        values = np.ascontiguousarray(np.broadcast_to(self._coerce_coefficients(values), (count,)))
+        self._validate_linear_write(count)
+        self._write_linear_block(start, values)
+
     @property
-    def linear_coefficients(self):
-        return self.get_coefficients_by_index(np.arange(1, 1 + self.descriptor.num_vars))
+    def linear_coefficients(self) -> np.ndarray:
+        """First-order variable coefficients as an independent numerical array."""
+        return self._get_linear_coefficients(1, self.descriptor.num_vars)
 
     @linear_coefficients.setter
-    def linear_coefficients(self, values):
-        self.set_coefficients_by_index(np.arange(1, 1 + self.descriptor.num_vars), values)
+    def linear_coefficients(self, values) -> None:
+        self._set_linear_coefficients(1, self.descriptor.num_vars, values)
 
     @property
-    def linear_param_coefficients(self):
+    def linear_param_coefficients(self) -> np.ndarray:
+        """First-order parameter coefficients as an independent numerical array."""
         start = 1 + self.descriptor.num_vars
-        return self.get_coefficients_by_index(np.arange(start, start + self.descriptor.num_params))
+        return self._get_linear_coefficients(start, self.descriptor.num_params)
 
     @linear_param_coefficients.setter
-    def linear_param_coefficients(self, values):
+    def linear_param_coefficients(self, values) -> None:
         start = 1 + self.descriptor.num_vars
-        self.set_coefficients_by_index(np.arange(start, start + self.descriptor.num_params), values)
+        self._set_linear_coefficients(start, self.descriptor.num_params, values)
 
     def _inplace(self, other, op):
         """Preserve the allocation and reject lossy descriptor adaptation."""

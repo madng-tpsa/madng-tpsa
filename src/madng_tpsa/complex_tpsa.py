@@ -266,22 +266,13 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         """Set all coefficients to zero in place."""
         lib.mad_ctpsa_clear(self._ptr)
 
-    def _first_order(self, start: int, count: int) -> list[complex]:
-        # First-order coefficient k sits at index 1 + k (variables, then parameters).
-        values = np.zeros(count, dtype=complex)
-        lib.mad_ctpsa_getv(
-            self._ptr, 1 + start, count, ffi.from_buffer('double _Complex[]', values)
-        )
-        return values.tolist()
-
     def grad(self) -> list[complex]:
         """First-order coefficients for the descriptor variables."""
-        return self._first_order(0, self.descriptor.num_vars)
+        return self.linear_coefficients.tolist()
 
     def param_grad(self) -> list[complex]:
         """First-order coefficients for the descriptor parameters."""
-        descriptor = self.descriptor
-        return self._first_order(descriptor.num_vars, descriptor.num_params)
+        return self.linear_param_coefficients.tolist()
 
     def copy(self) -> ComplexTpsa:
         """Return an independent copy of this series."""

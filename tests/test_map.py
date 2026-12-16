@@ -222,6 +222,7 @@ def test_parameter_identity_pointer_array_has_correct_entries() -> None:
     assert len(ptrs) == d.num_vars + d.num_params
     for idx, t in enumerate(m.flat):
         assert ptrs[idx] == ffi.cast('void*', t.ptr)
+    assert m._params is not None
     assert ptrs[d.num_vars] == ffi.cast('void*', m._params[0].ptr)
 
 

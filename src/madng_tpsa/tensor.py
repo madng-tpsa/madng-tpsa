@@ -929,25 +929,45 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             self.descriptor.monomial_index(monomials), values, method=method
         )
 
+    def _get_linear_coefficients(self, start: int, count: int) -> np.ndarray:
+        dtype = complex if self.is_complex else float
+        values = np.empty((self.size, count), dtype=dtype)
+        if count:
+            for tt, row in zip(self.flat, values, strict=True):
+                tt._read_linear_block(start, row)
+        return values.reshape(self.shape + (count,))
+
+    def _set_linear_coefficients(self, start: int, count: int, values) -> None:
+        components = self.flat
+        values = np.ascontiguousarray(
+            np.broadcast_to(components[0]._coerce_coefficients(values), self.shape + (count,))
+        ).reshape(self.size, count)
+        if not count:
+            return
+        # Validate all destinations before modifying any of them, including
+        # tensors with heterogeneous allocation orders.
+        for tt in components:
+            tt._validate_linear_write(count)
+        for tt, row in zip(components, values, strict=True):
+            tt._write_linear_block(start, row)
+
     @property
-    def linear_coefficients(self):
+    def linear_coefficients(self) -> np.ndarray:
         """Return the first-order variable coefficients of every component."""
-        return self.get_coefficients_by_index(np.arange(1, 1 + self.num_vars))
+        return self._get_linear_coefficients(1, self.num_vars)
 
     @linear_coefficients.setter
-    def linear_coefficients(self, values):
-        self.set_coefficients_by_index(np.arange(1, 1 + self.num_vars), values)
+    def linear_coefficients(self, values) -> None:
+        self._set_linear_coefficients(1, self.num_vars, values)
 
     @property
-    def linear_param_coefficients(self):
+    def linear_param_coefficients(self) -> np.ndarray:
         """Return the first-order parameter coefficients of every component."""
-        start = 1 + self.num_vars
-        return self.get_coefficients_by_index(np.arange(start, start + self.num_params))
+        return self._get_linear_coefficients(1 + self.num_vars, self.num_params)
 
     @linear_param_coefficients.setter
-    def linear_param_coefficients(self, values):
-        start = 1 + self.num_vars
-        self.set_coefficients_by_index(np.arange(start, start + self.num_params), values)
+    def linear_param_coefficients(self, values) -> None:
+        self._set_linear_coefficients(1 + self.num_vars, self.num_params, values)
 
     @property
     def is_complex(self) -> bool:
