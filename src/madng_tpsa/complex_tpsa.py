@@ -540,7 +540,11 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
 
         if isinstance(other, (SupportsFloat, SupportsComplex)):
             value = complex(other)
-            if value.imag == 0 and value.real.is_integer() and -(2**31) <= value.real < 2**31:
+            if (
+                value.imag == 0
+                and float(value.real).is_integer()
+                and -(2**31) <= value.real < 2**31
+            ):
                 return self ** int(value.real)
             if self.const_part == 0:
                 message = 'Noninteger complex powers require a nonzero constant coefficient'
