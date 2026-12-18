@@ -1,6 +1,6 @@
 """Composition, inversion, parameters, and Lie-map operations."""
 
-from madng_tpsa import Descriptor, TpsaMap, TpsaVectorField, compose, exp_poisson
+from madng_tpsa import Descriptor, TpsaMap, TpsaVectorField, compose, hamiltonian_flow, lie_exp
 
 descriptor = Descriptor(
     var_names=['q', 'p'],
@@ -37,8 +37,9 @@ one_step = compose(drift, kick)
 # Experimental syntax; prefer compose() in production code.
 assert (drift**kick).is_close(one_step)
 # Lie exponentiation returns a concrete map, with no deferred proxy.
-flow = exp_poisson(q**2 / 2)
-assert compose(flow, exp_poisson(-(q**2) / 2)).is_close(TpsaMap(descriptor))
+flow = lie_exp(q**2 / 2)
+assert compose(flow, lie_exp(-(q**2) / 2)).is_close(TpsaMap(descriptor))
+assert hamiltonian_flow(q**2 / 2, 0.3).is_close(lie_exp(-0.3 * (q**2) / 2))
 
 print('Drift after kick:')
 print(one_step)
@@ -123,9 +124,10 @@ print()
 # 0.333333 * q**3 * k
 
 identity = TpsaMap(descriptor)
-# MAD-NG convention:
-# identity.exp_poisson(generator) == exp(:generator:) identity
-lie_map = identity.exp_poisson(generator)
+# MAD-NG convention: lie_exp(generator) == exp(:generator:) identity.
+lie_map = lie_exp(generator)
+assert lie_exp(field).is_close(lie_map)
+assert lie_exp(generator, identity).is_close(lie_map)
 
 print('Lie map exp(:f:) applied to the identity:')
 print(lie_map)

@@ -306,18 +306,24 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         return dict(sorted(result.items())), worst_monomials
 
     def _composition_operand(self) -> TpsaMap:
-        """Return the coordinate-map view used by functional composition."""
+        """Return the coordinate-map view used by functional composition.
+
+        Downstream subclasses carrying non-map metadata (e.g. ParticlesTpsa)
+        can override this to return a plain map without that metadata.
+        """
         return self
 
-    def composition_power(self, n: int, *, full_order: bool = False) -> TpsaMap:
+    def composition_power(self, n: int, *, full_order: bool = True) -> TpsaMap:
         """Return the right-associated n-fold composition (n >= 0).
 
-        Each intermediate composition uses the normal active-order policy.
+        Each binary step uses the descriptor order by default. With
+        full_order=False, preserve outer active orders. Zero returns the
+        identity; one returns an independent copy without changing its order.
         The grouping is significant for translated or differently truncated maps.
         Use binary exponentiation only when the truncation ideal is invariant
         under substitution (up to floating-point roundoff).
         """
-        from .composition import compose
+        from .composition import _compose_pair, _warn_order_mismatch
 
         if isinstance(n, (bool, np.bool_)) or not isinstance(n, Integral):
             error_message = 'Composition exponent must be an integer'
@@ -329,7 +335,14 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         if n == 0:
             identity = base._new_like(base.descriptor.vars())
             return identity.to_complex() if base.is_complex else identity
-        initial = compose(base, full_order=full_order)
+        if n == 1:
+            return base.copy()
+        _warn_order_mismatch(base)
+        initial = base
+        if full_order and np.any(base.truncation_orders != base.descriptor.order):
+            initial = base.change_descriptor(
+                base.descriptor, truncation_order=base.descriptor.order
+            )
         # Total-degree truncation is invariant under centred substitution.
         # Parameter identities preserve parameter caps; variable-specific
         # caps need not survive mixing of coordinates. Only regroup powers
@@ -346,16 +359,18 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
             while n:
                 if n & 1:
                     result = (
-                        power if result is None else compose(power, result, full_order=full_order)
+                        power
+                        if result is None
+                        else _compose_pair(power, result, full_order=full_order)
                     )
                 n >>= 1
                 if n:
-                    power = compose(power, power, full_order=full_order)
+                    power = _compose_pair(power, power, full_order=full_order)
             assert result is not None
             return result
         result = initial
         for _ in range(1, n):
-            result = compose(base, result, full_order=full_order)
+            result = _compose_pair(base, result, full_order=full_order)
         return result
 
     def inverse(self) -> TpsaMap[TpsaSeriesT]:

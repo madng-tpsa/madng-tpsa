@@ -24,15 +24,18 @@ assert b.is_close(u**2 + 2 * u**3 + u**4)
 print('Taylor jet:', a.format())
 print('Exact polynomial composition:', b.format())
 
-# compose(), substitute(), change_basis() and experimental ** follow the same policy.
+# Composition defaults to full descriptor order; substitution and basis
+# changes retain active order by default. The mixed-order composition
+# calls intentionally issue warnings, under either order policy.
 t = TpsaTensor([f, (x**2).truncate(4)])
-composed = compose(t, g)
+composed = compose(t, g, full_order=False)
 substituted = t.substitute(x=x + x**2)
 assert tuple(c.truncation_order for c in composed.flat) == (2, 4)
 assert composed.is_close(substituted)
-assert (f**g).is_close(compose(f, g))
-assert compose(f, g, full_order=True).is_close(x**2 + 2 * x**3 + x**4)
-assert all(c.truncation_order == 6 for c in compose(t, g, full_order=True).flat)
+full = compose(f, g)
+assert (f**g).is_close(full)
+assert full.is_close(x**2 + 2 * x**3 + x**4)
+assert all(c.truncation_order == 6 for c in compose(t, g).flat)
 
 # A basis change preserves each logical component's order and owns new memory.
 view = TpsaTensor([[f, x], [x, f]]).T

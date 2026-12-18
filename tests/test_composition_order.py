@@ -32,7 +32,8 @@ def test_component_orders_and_ownership(
     view = parent[:, ::-1].transpose()
     inner = x + x**2
     if operation == 'compose':
-        result = compose(view, TpsaMap([inner]), full_order=full_order)
+        with pytest.warns(UserWarning, match='mismatched truncation orders'):
+            result = compose(view, TpsaMap([inner]), full_order=full_order)
     elif operation == 'substitute':
         result = view.substitute(x=inner, full_order=full_order)
     else:
@@ -88,11 +89,13 @@ def test_implicit_parameter_identity_and_descriptor_union() -> None:
     f = (d.var('x') ** 2).truncate(2)
     x = bigger.var('x')
     inner = TpsaMap([x + x**2])
-    result = compose(f, inner)
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        result = compose(f, inner, full_order=False)
     assert result.descriptor is bigger
     assert result.truncation_order == 2
     assert result.monomial_coeffs() == {(2, 0, 0): 1.0}
-    full = compose(f, inner, full_order=True)
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        full = compose(f, inner)
     assert full.truncation_order == 6
     assert full.monomial_coeffs() == {(2, 0, 0): 1.0, (3, 0, 0): 2.0, (4, 0, 0): 1.0}
     # A first-order implicit identity must not cap the outer polynomial.
@@ -108,11 +111,19 @@ def test_operators_and_subclasses() -> None:
     m = TpsaMap([x + x**2, y])
     outer = TpsaMap([f, y])
     field = TpsaVectorField([f, y])
-    assert (f**m).truncation_order == 2
-    for result in (outer**m, compose(outer, m), outer.substitute(x=x + x**2)):
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        assert (f**m).truncation_order == 4
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        operator_result = outer**m
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        default = compose(outer, m)
+    assert operator_result.is_close(default)
+    assert default.flat[0].truncation_order == 4
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        reduced = compose(outer, m, full_order=False)
+    for result in (reduced, outer.substitute(x=x + x**2)):
         assert isinstance(result, TpsaMap)
         assert result.flat[0].truncation_order == 2
-    assert compose(outer, m, full_order=True).flat[0].truncation_order == 4
     with pytest.raises(TypeError, match='vector field'):
         compose(field, m)
     assert isinstance(field.substitute(x=x + x**2), TpsaVectorField)
@@ -148,8 +159,12 @@ def test_low_order_inner_identity_does_not_cap_outer() -> None:
     x = d.var('x')
     f = (x**4).truncate(4)
     inner = TpsaMap([x.truncate(1)])
-    assert compose(f, inner).truncation_order == 4
-    assert compose(f, inner).monomial_coeffs() == {(4,): 1.0}
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        result = compose(f, inner)
+    assert result.truncation_order == 5
+    assert result.monomial_coeffs() == {(4,): 1.0}
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        assert compose(f, inner, full_order=False).truncation_order == 4
 
 
 def test_complex_promotion_preserves_source_order() -> None:

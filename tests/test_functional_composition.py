@@ -12,7 +12,8 @@ from madng_tpsa import (
     TpsaTensor,
     TpsaVectorField,
     compose,
-    exp_poisson,
+    hamiltonian_flow,
+    lie_exp,
 )
 
 
@@ -66,14 +67,16 @@ def test_full_order_and_mixed_outer_allocations(*, complex_input):
     inner = TpsaMap([x + x**2, y + 1])
     if complex_input:
         inner = inner.to_complex()
-    result = compose(outer, inner)
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        result = compose(outer, inner, full_order=False)
     assert result.truncation_orders.tolist() == [2, 3, 0]
     assert result.is_complex == complex_input
     expected = TpsaTensor([x**2, (y + 1) ** 3, d.zero(order=0)])
     if complex_input:
         expected = expected.to_complex()
     assert result.is_close(expected)
-    full = compose(outer, inner, full_order=True)
+    with pytest.warns(UserWarning, match='mismatched truncation orders'):
+        full = compose(outer, inner)
     assert full.truncation_orders.tolist() == [5, 5, 5]
     assert full[0].is_close((x + x**2) ** 2)  # type: ignore
 
@@ -112,8 +115,8 @@ def test_lie_exponential_is_a_map_and_composes():
     d = Descriptor(('q', 'p'), order=5)
     q, p = d.vars()
     f = q**3 / 3
-    flow = exp_poisson(f)
-    reverse = exp_poisson(-f)
+    flow = lie_exp(f)
+    reverse = lie_exp(-f)
     m = TpsaMap([q + p, p])
     assert isinstance(flow, TpsaMap)
     assert compose(flow, reverse).is_close(TpsaMap(d))
@@ -128,3 +131,100 @@ def test_centred_uniform_order_associativity():
     b = TpsaMap([q, p + q**2])
     c = TpsaMap([q + p, p])
     assert compose(a, b, c).is_close(compose(compose(a, b), c))
+
+
+def test_composition_requires_two_operands_and_power_one_copies():
+    d = Descriptor(('x',), order=5)
+    x = d.var('x')
+    m = TpsaMap([x.truncate(2)])
+    with pytest.raises(TypeError):
+        compose(m)  # type: ignore
+    one = m.composition_power(1)
+    assert one.truncation_order == 2
+    assert one[0].ptr != m[0].ptr
+    assert m.composition_power(2).truncation_order == 5
+    assert m.composition_power(2, full_order=False).truncation_order == 2
+
+
+@pytest.mark.parametrize('full_order', (False, True))
+def test_order_mismatch_warns_once_for_chain(*, full_order):
+    d = Descriptor(('x',), order=5)
+    x = d.var('x')
+    a = TpsaMap([(x**2).truncate(2)])
+    b = TpsaMap([(x + x**2).truncate(3)])
+    c = TpsaMap([x])
+    with pytest.warns(UserWarning, match='mismatched truncation orders') as record:
+        result = compose(a, b, c, full_order=full_order)
+    assert len(record) == 1
+    assert result.truncation_order == (5 if full_order else 2)
+    expected = (x + x**2) ** 2 if full_order else x**2
+    assert result[0].is_close(expected)
+
+
+def test_descriptor_order_mismatch_with_equal_active_orders():
+    d1 = Descriptor(('x',), order=3)
+    d2 = Descriptor(('x',), order=5)
+    a = TpsaMap([d1.var('x', order=2)])
+    b = TpsaMap([d2.var('x', order=2)])
+    with pytest.warns(UserWarning, match='descriptor orders'):
+        result = compose(a, b)
+    assert result.descriptor is d2
+    assert result.truncation_order == 5
+
+
+def test_map_subclass_composition_hook():
+    class TrackingMap(TpsaMap):
+        def _composition_operand(self):
+            return TpsaMap(self.components, copy=False)
+
+    d = Descriptor(('q', 'p'), order=3)
+    m = TrackingMap(d)
+    assert type(compose(m, TpsaMap(d))) is TpsaMap
+    assert type(compose(TpsaMap(d), m)) is TpsaMap
+    assert type(m.composition_power(2)) is TpsaMap
+
+
+def test_lie_exp_and_hamiltonian_flow_sign_and_optional_map():
+    d = Descriptor(('q', 'p'), order=4)
+    q, p = d.vars()
+    f = p**2 / 2
+    m = TpsaMap([q + p, p + q])
+    field = TpsaVectorField.from_generator(f)
+    assert lie_exp(f).is_close(TpsaMap([q - p, p]))
+    assert lie_exp(field).is_close(lie_exp(f))
+    assert lie_exp(f, m).is_close(m.exp_poisson(f))
+    assert lie_exp(field, m).is_close(m.exp_fgrad(field))
+    assert lie_exp(f, m).is_close(compose(m, lie_exp(f)))
+    assert hamiltonian_flow(f, 2).is_close(TpsaMap([q + 2 * p, p]))
+    assert hamiltonian_flow(f, -2).is_close(TpsaMap([q - 2 * p, p]))
+    assert hamiltonian_flow(f, 0, m).is_close(m)
+    assert hamiltonian_flow(f, 2, m).is_close(lie_exp(-2 * f, m))
+    assert hamiltonian_flow(f, 2, pair_factors=(3,)).is_close(TpsaMap([q + 6 * p, p]))
+    assert lie_exp(ComplexTpsa.from_tpsa(f)).is_complex
+    assert lie_exp(field.to_complex(), m).is_complex
+    with pytest.raises(TypeError, match='pair_factors'):
+        lie_exp(field, pair_factors=(1,))
+    with pytest.raises(TypeError, match='generator'):
+        lie_exp(m)  # type: ignore
+    with pytest.raises(TypeError, match='map must'):
+        lie_exp(f, field)  # type: ignore
+    with pytest.raises(TypeError, match='Hamiltonian'):
+        hamiltonian_flow(field)  # type: ignore
+    with pytest.raises(ValueError, match='finite'):
+        hamiltonian_flow(f, np.inf)
+
+
+def test_full_order_preserves_generated_intermediate_terms():
+    d = Descriptor(('x',), order=5)
+    x = d.var('x')
+    a = TpsaMap([x.truncate(2)])
+    b = TpsaMap([(x**2).truncate(2)])
+    c = TpsaMap([(x**2).truncate(2)])
+    # All three input orders agree. No mismatch warning should be issued
+    # merely because an intermediate was computed at full descriptor order.
+    result = compose(a, b, c)
+    assert result.truncation_order == 5
+    assert result[0].is_close(x**4)
+    reduced = compose(a, b, c, full_order=False)
+    assert reduced.truncation_order == 2
+    assert reduced[0].is_zero()

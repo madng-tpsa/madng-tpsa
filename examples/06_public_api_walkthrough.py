@@ -6,7 +6,15 @@ transient CFFI pointers beyond the lifetime of their owning TPSAs.
 
 import numpy as np
 
-from madng_tpsa import ComplexTpsa, Descriptor, TpsaMap, TpsaTensor, TpsaVectorField, compose
+from madng_tpsa import (
+    ComplexTpsa,
+    Descriptor,
+    TpsaMap,
+    TpsaTensor,
+    TpsaVectorField,
+    compose,
+    lie_exp,
+)
 
 d = Descriptor(var_names=('q', 'p'), param_names=('k',), order=5, param_order=2)
 q, p = d.vars()
@@ -250,10 +258,10 @@ print('Mutated map:', modifiable)
 generator = k * q**3 / 3
 field = TpsaVectorField.from_generator(generator)
 recovered = field.to_generator()
-lie_map = identity.exp_poisson(generator)
+lie_map = lie_exp(generator)
 np.testing.assert_allclose(
     lie_map.evaluate((0.1, 0.2), param_values=(0.5,)),
-    identity.exp_fgrad(field).evaluate((0.1, 0.2), param_values=(0.5,)),
+    lie_exp(field, identity).evaluate((0.1, 0.2), param_values=(0.5,)),
 )
 print('Generator round-trip:', recovered)
 print('Vector-field Lie bracket:', field.lie_bracket(field))

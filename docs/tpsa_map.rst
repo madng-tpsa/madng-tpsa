@@ -115,10 +115,11 @@ Descriptor parameters are automatically carried through substitution unchanged:
    transformed = compose(observable, right)
    assert (left ** right).is_close(combined)  # experimental
 
-Each binary composition retains the corresponding outer polynomial's active
-truncation order by default. Use ``compose(left, right, full_order=True)``
-to compute through the common descriptor's order. See :doc:`composition`
-and :ref:`composition-order` for the precise grouping and truncation policy.
+Each binary composition computes through the common descriptor's order by
+default. Use ``compose(left, right, full_order=False)`` to retain each outer
+component's active order. Differing active or descriptor orders trigger a
+warning under either policy. See :doc:`composition` and
+:ref:`composition-order` for the precise grouping and truncation policy.
 
 To explicitly substitute variables or parameters, use the inherited
 :meth:`~madng_tpsa.tensor.TpsaTensor.substitute` method. Supply whole input
@@ -173,15 +174,20 @@ physical meaning. Descriptor parameters are not canonical variables.
 
 .. code-block:: python
 
+   from madng_tpsa import hamiltonian_flow, lie_exp
+
    f = k * q**3 / 3
-   lie_map = TpsaMap(d).exp_poisson(f)
+   lie_map = lie_exp(f)
    field = TpsaVectorField.from_generator(f)
-   same_lie_map = TpsaMap(d).exp_fgrad(field)
+   same_lie_map = lie_exp(field)
    logarithmic_field = lie_map.log_fgrad()
    logarithmic_scalar = lie_map.log_poisson()
+   forward_flow = hamiltonian_flow(f)
 
-``exp_poisson()`` and ``log_fgrad()`` act on the corresponding Lie operators.
-The native logarithm uses an iterative algorithm and is principally intended
+``lie_exp()`` accepts scalar generators or vector fields; ``lie_exp(f, M)``
+directly applies the Lie exponential to M. The underlying map methods
+``exp_poisson()`` and ``exp_fgrad()`` are also available. The native
+logarithm uses an iterative algorithm and is principally intended
 for maps close to the identity. A normal return from MAD-NG does **not** prove
 that it converged.
 
@@ -193,7 +199,7 @@ check does not require symplecticity or even a Hamiltonian vector field.
 
 .. code-block:: python
 
-   field = lie_map.log_fgrad()  # Checks exp_poisson(field) == lie_map
+   field = lie_map.log_fgrad()  # Checks lie_exp(field) == lie_map
    unchecked = lie_map.log_fgrad(validate=False)
 
 Use ``validate=False`` to override this; make sure the usage performs its

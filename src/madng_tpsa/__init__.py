@@ -17,7 +17,7 @@ expansion point.
 from ._cffi import CDEF, ffi, lib
 from ._version import __version__
 from .complex_tpsa import ComplexTpsa
-from .composition import compose, exp_poisson
+from .composition import compose, hamiltonian_flow, lie_exp
 from .descriptor import Descriptor
 from .errors import TpsaError
 from .formatting import format_polynomial
@@ -38,7 +38,8 @@ __all__ = [
     'TpsaVectorField',
     'TpsaMap',
     'compose',
-    'exp_poisson',
+    'lie_exp',
+    'hamiltonian_flow',
     'core_library',
     'ffi',
     'format_polynomial',

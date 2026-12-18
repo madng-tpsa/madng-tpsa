@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from numbers import Real
 from typing import TYPE_CHECKING, overload
+from warnings import warn
+
+import numpy as np
 
 from .complex_tpsa import ComplexTpsa
 from .map import TpsaMap
@@ -15,26 +19,39 @@ if TYPE_CHECKING:
 
 
 @overload
-def compose(first: TpsaMap, *maps: TpsaMap, full_order: bool = False) -> TpsaMap: ...
+def compose(
+    first: TpsaMap, second: TpsaMap, /, *maps: TpsaMap, full_order: bool = True
+) -> TpsaMap: ...
 
 
 @overload
 def compose(
-    first: Tpsa | ComplexTpsa, *maps: TpsaMap, full_order: bool = False
+    first: Tpsa | ComplexTpsa,
+    second: TpsaMap,
+    /,
+    *maps: TpsaMap,
+    full_order: bool = True,
 ) -> Tpsa | ComplexTpsa: ...
 
 
 @overload
-def compose(first: TpsaTensor, *maps: TpsaMap, full_order: bool = False) -> TpsaTensor: ...
+def compose(
+    first: TpsaTensor, second: TpsaMap, /, *maps: TpsaMap, full_order: bool = True
+) -> TpsaTensor: ...
 
 
 def compose(
-    first: Tpsa | ComplexTpsa | TpsaTensor, *maps: TpsaMap, full_order: bool = False
+    first: Tpsa | ComplexTpsa | TpsaTensor,
+    second: TpsaMap,
+    /,
+    *maps: TpsaMap,
+    full_order: bool = True,
 ) -> Tpsa | ComplexTpsa | TpsaTensor:
     """Compose from right to left: compose(A, B, C) = A(B(C(z))).
 
-    Every operand except the first must be a TpsaMap. The first may be a
-    scalar, tensor or map, but not a vector field: use substitute() for
+    At least two operands are required. Every operand except the first must
+    be a TpsaMap. The first may be a scalar, tensor or map, but not a vector
+    field: use substitute() for
     componentwise substitution of a field.
 
     At each binary step the variable sets must be equal or one a subset of
@@ -44,34 +61,53 @@ def compose(
     missing names; parameters are unioned and substituted by identities.
     No implicit coordinate renaming is performed.
 
-    Each binary step preserves the outer polynomial's active orders, or
-    uses the common descriptor order when full_order=True. Operands are
-    stored polynomials, not certified Taylor jets. Truncation can make
-    composition non-associative; this grouping is part of the definition.
-    A single operand returns an independent copy (optionally lifted).
-    The experimental ** operator follows the default binary policy.
+    Each binary step uses the common descriptor's order by default.
+    Set full_order=False to preserve each outer component's active order.
+    A warning is issued for mismatched active or descriptor orders among
+    the supplied operands, regardless of full_order. Implicit parameter
+    identities do not count as operands. Operands are stored polynomials,
+    not certified Taylor jets. Increasing the output order cannot recover
+    unknown coefficients. Truncation can make composition non-associative;
+    this grouping is part of the definition. The experimental ** operator
+    follows the default binary policy.
     """
     if isinstance(first, TpsaVectorField) or not isinstance(first, (Tpsa, ComplexTpsa, TpsaTensor)):
         message = 'First operand must be a scalar TPSA, tensor or map, not a vector field'
         raise TypeError(message)
+    maps = (second, *maps)
     if any(not isinstance(mapping, TpsaMap) for mapping in maps):
         message = 'Can only compose with a TpsaMap! All inner operands must be maps'
         raise TypeError(message)
     if isinstance(first, TpsaMap):
         first = first._composition_operand()
-    if not maps:
-        if full_order:
-            return first.change_descriptor(
-                first.descriptor, truncation_order=first.descriptor.order
-            )
-        return first.copy()
-    right = maps[-1]._composition_operand()
-    for mapping in reversed(maps[:-1]):
-        right = _compose_pair(mapping._composition_operand(), right, full_order=full_order)
+    operands = tuple(mapping._composition_operand() for mapping in maps)
+    _warn_order_mismatch(first, *operands)
+    right = operands[-1]
+    for mapping in reversed(operands[:-1]):
+        right = _compose_pair(mapping, right, full_order=full_order)
     if isinstance(first, (Tpsa, ComplexTpsa)):
         tensor = TpsaTensor([first], copy=False)
         return _compose_pair(tensor, right, full_order=full_order).flat[0]
     return _compose_pair(first, right, full_order=full_order)
+
+
+def _warn_order_mismatch(*operands: Tpsa | ComplexTpsa | TpsaTensor) -> None:
+    """Warn once for differing allocation or descriptor orders of actual operands."""
+    active_orders = {
+        component.truncation_order
+        for operand in operands
+        for component in (operand.flat if isinstance(operand, TpsaTensor) else (operand,))
+    }
+    descriptor_orders = {operand.descriptor.order for operand in operands}
+    if len(active_orders) > 1 or len(descriptor_orders) > 1:
+        warn(
+            'Composition with mismatched truncation orders: '
+            f'active orders {sorted(active_orders)}, '
+            f'descriptor orders {sorted(descriptor_orders)}. '
+            'Missing Taylor coefficients cannot be recovered by full_order=True.',
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 @overload
@@ -108,16 +144,58 @@ def _compose_pair(outer: TpsaTensor, inner: TpsaMap, *, full_order: bool) -> Tps
     )
 
 
-def exp_poisson(
-    generator: Tpsa | ComplexTpsa, *, pair_factors: Sequence[float | complex] | None = None
+def lie_exp(
+    generator_or_field: Tpsa | ComplexTpsa | TpsaVectorField,
+    map: TpsaMap | None = None,  # noqa: A002
+    /,
+    *,
+    pair_factors: Sequence[float | complex] | None = None,
 ) -> TpsaMap:
-    """Return the coordinate map exp(:generator:) I, using MAD-NG's sign.
+    """Apply a Lie exponential to a coordinate map, or to the identity.
 
-    This is a concrete map, not a deferred operator or a scalar exponential.
-    For a centred map and compatible order policy, compose(M, exp_poisson(f))
-    is the pullback of M by this flow (M.exp_poisson(f)).
+    A scalar f generates the MAD-NG Lie operator :f: = {f, .}.
+    A vector field F generates the differential operator F^i d_i.
+    With an explicit map M the result is exp(:f:) M or exp(F^i d_i) M;
+    this uses native Lie exponentiation, not a separate composition.
+    With no map, return the concrete flow map for unit Lie time.
+    Pair factors apply only to scalar generators.
+    """
+    if not isinstance(generator_or_field, (Tpsa, ComplexTpsa, TpsaVectorField)):
+        message = 'Expected a scalar TPSA generator or a TpsaVectorField'
+        raise TypeError(message)
+    if map is not None and not isinstance(map, TpsaMap):
+        message = 'map must be a TpsaMap or None'
+        raise TypeError(message)
+    if isinstance(generator_or_field, TpsaVectorField) and pair_factors is not None:
+        message = 'pair_factors apply only to scalar generators, not vector fields'
+        raise TypeError(message)
+    target = TpsaMap(generator_or_field.descriptor) if map is None else map
+    if isinstance(generator_or_field, TpsaVectorField):
+        return target.exp_fgrad(generator_or_field)
+    return target.exp_poisson(generator_or_field, pair_factors=pair_factors)
+
+
+def hamiltonian_flow(
+    generator: Tpsa | ComplexTpsa,
+    t: float = 1,
+    map: TpsaMap | None = None,  # noqa: A002
+    /,
+    *,
+    pair_factors: Sequence[float | complex] | None = None,
+) -> TpsaMap:
+    """Return the time-t Hamiltonian flow, or its action on map M.
+
+    Hamilton's equations use dz/dt = P grad(f). Since MAD-NG's scalar
+    Lie generator yields -P grad(f), this is lie_exp(-t * f, map).
+    The Hamiltonian is autonomous and t is a finite real scalar.
     """
     if not isinstance(generator, (Tpsa, ComplexTpsa)):
-        message = 'Generator must be a scalar TPSA'
+        message = 'Hamiltonian must be a scalar TPSA'
         raise TypeError(message)
-    return TpsaMap(generator.descriptor).exp_poisson(generator, pair_factors=pair_factors)
+    if isinstance(t, (bool, np.bool_)) or not isinstance(t, Real):
+        message = 'Hamiltonian flow time must be a real scalar'
+        raise TypeError(message)
+    if not np.isfinite(float(t)):
+        message = 'Hamiltonian flow time must be finite'
+        raise ValueError(message)
+    return lie_exp(-float(t) * generator, map, pair_factors=pair_factors)

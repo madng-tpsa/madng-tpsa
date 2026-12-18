@@ -222,14 +222,15 @@ These are distinct: a polynomial with degree two may still be allocated at
 order six. For tensors use ``truncation_orders`` to inspect the individual
 components; ``truncation_order`` requires a common allocation order.
 
-By default, ``compose()``, ``substitute()`` and ``change_basis()`` retain each
-outer TPSA's active truncation order. The experimental ``**`` composition
-operator uses this same default. Pass the keyword-only ``full_order=True``
-to compute up to the common descriptor's order instead. The descriptor
-itself is not reduced when an output is truncated. Inner substitution
-polynomials are treated as stored polynomials: their active orders do not
-impose an additional cap on the output. This allows an exact first-order
-identity to be used without reducing the order of the outer TPSA.
+``compose()`` and the experimental ``**`` composition operator compute
+through the common descriptor's order by default. Pass ``full_order=False``
+to retain each outer component's active order. ``substitute()`` and
+``change_basis()`` retain their original default of ``full_order=False``.
+Composition warns when the supplied active or descriptor orders differ,
+regardless of the selected order policy. Inner substitution polynomials are
+treated as stored polynomials, not certified Taylor jets; an exact
+first-order identity need not cap the output order. The descriptor itself
+is not reduced when an output is truncated.
 
 .. code-block:: python
 
@@ -241,12 +242,13 @@ identity to be used without reducing the order of the outer TPSA.
    g = TpsaMap([x + x**2])
    t = TpsaTensor([f, (x**2).truncate(4)])
 
-   a = compose(f, g)                     # x**2, order 2
-   b = compose(f, g, full_order=True)    # x**2 + 2*x**3 + x**4, order 6
+   # The composition calls below warn about differing active orders.
+   a = compose(f, g, full_order=False)   # x**2, order 2
+   b = compose(f, g)                     # x**2 + 2*x**3 + x**4, order 6
    assert a.truncation_order == 2
    assert b.truncation_order == 6
-   assert (f ** g) == a  # experimental
-   assert compose(t, g).flat[0] == a
+   assert (f ** g) == b  # experimental
+   assert compose(t, g).flat[0] == b
    assert t.substitute(x=x+x**2, full_order=True).flat[0] == b
 
 This distinguishes re-expressing a truncated Taylor jet from composing a
@@ -259,7 +261,7 @@ these contributions can be useful.
 
 .. warning::
 
-   Even with the default order preservation, unknown terms of a truncated
+   Even when preserving the outer active order, unknown terms of a truncated
    outer polynomial may contribute to lower orders when the substitution
    has a nonzero constant part. An inner polynomial that is itself an
    incomplete Taylor jet can also limit the accuracy of the composition.

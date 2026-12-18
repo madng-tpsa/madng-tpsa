@@ -106,8 +106,9 @@ Order operations
 ``truncation_order`` is the allocated order; ``degree`` is the highest order
 currently populated by a non-zero coefficient. The descriptor's ``order``
 is the maximum order of its algebra, not necessarily the active order of
-an individual TPSA. Composition and basis changes preserve the active
-order by default; see :ref:`composition-order`.
+an individual TPSA. Composition uses the common descriptor order by default;
+substitution and basis changes preserve active order by default. See
+:ref:`composition-order`.
 
 Numerical evaluation
 --------------------
