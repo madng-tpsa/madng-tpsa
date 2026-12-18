@@ -1,15 +1,10 @@
 """Rank-independent TPSA tensor algebra and shared non-contiguous views."""
 
-from typing import TYPE_CHECKING, cast
-
 import numpy as np
 import pytest
 
-from madng_tpsa import Descriptor, TpsaMap, TpsaTensor
+from madng_tpsa import Descriptor, TpsaMap, TpsaTensor, compose
 from madng_tpsa._cffi import ffi
-
-if TYPE_CHECKING:
-    from typing import Any
 
 
 def _example():
@@ -127,17 +122,12 @@ def test_map_components_names_and_composition_operators():
     assert m.named_components['q'] is m[0]
     for removed in ('coord_names', 'coords', 'coordinates', 'keys', 'values', 'items'):
         assert not hasattr(m, removed)
-    assert (m << n).components == m.compose(n).components
-    assert (m >> n).components == n.compose(m).components
-    assert (q << m) == m.pullback(q)
-    assert (m >> q) == m.pullback(q)
-    with pytest.raises(TypeError):
-        _ = cast('Any', q) >> m
-    assert (m ^ 0).components == TpsaMap(d).components
-    assert (m ^ 5).components == m.composition_power(5).components
-    assert (m ^ 5).components == (m << m << m << m << m).components
+    assert (m**n).is_close(compose(m, n))
+    assert (q**m).is_close(compose(q, m))
+    assert m.composition_power(0).is_close(TpsaMap(d))
+    assert m.composition_power(5).is_close(compose(m, m, m, m, m))
     with pytest.raises(ValueError):
-        _ = m ^ (-1)
+        m.composition_power(-1)
 
 
 def test_map_slice_returns_plain_tensor():
@@ -214,7 +204,7 @@ def test_native_evaluate_and_composition_on_noncontiguous_view():
     expected = noncontiguous.evaluate(var_values=(2, 3))
     np.testing.assert_allclose(expected, [[5, 4], [9, -1]])
     substitutions = TpsaMap([q + 1, p + 2])
-    composed = noncontiguous.compose(substitutions)
+    composed = compose(noncontiguous, substitutions)
     np.testing.assert_allclose(composed.evaluate((2, 3)), [[8, 9], [25, -2]])
     independent = noncontiguous.copy()
     assert independent.shape == noncontiguous.shape

@@ -150,22 +150,11 @@ matching ``shape``. It updates existing coefficients in place; see
 return new tensors. ``change_descriptor()`` converts component polynomials
 to a compatible descriptor.
 
-``compose(map)`` substitutes the full coordinate map into every component,
-retaining original tensor shape. Descriptor parameters are carried through as
-identity substitutions. The operator ``<<`` represents regular composition
-(one can imagine it as the opening of the map's round brackets), while the
-operator ``>>`` represents Dragt-style notation. The following are possible,
-for ``T`` a tensor of general rank, ``M`` a map, and ``f`` a scalar function:
-
-.. code-block:: python
-
-   T << M  #    T(M)
-   f << M  #    f(M)  (pullback defined on M)
-   N << M  #    N(M)
-
-   M >> T  #    T(M)
-   M >> f  #    f(M)  (pullback defined on M)
-   M >> N  #    N(M)
+The independent function ``compose(T, M)`` substitutes the full coordinate
+map into every tensor component, retaining the original tensor shape.
+Descriptor parameters are carried through as identity substitutions.
+See :doc:`composition`. The experimental ``T ** M`` spelling is equivalent,
+but ``compose()`` is the preferred public interface.
 
 Tensor ``+``, ``-``, scalar ``*`` and scalar ``/`` are
 componentwise operations.
@@ -233,18 +222,18 @@ These are distinct: a polynomial with degree two may still be allocated at
 order six. For tensors use ``truncation_orders`` to inspect the individual
 components; ``truncation_order`` requires a common allocation order.
 
-By default, ``compose()``, ``substitute()``, ``change_basis()`` and scalar
-``TpsaMap.pullback()`` retain each outer TPSA's active truncation order.
-The ``<<`` and ``>>`` operators use this same default. Pass the keyword-only
-``full_order=True`` to compute up to the common descriptor's order instead.
-The descriptor itself is not reduced when an output is truncated. Inner
-substitution polynomials are treated as stored polynomials: their active
-orders do not impose an additional cap on the output. This allows an exact
-first-order identity to be used without reducing the order of the outer TPSA.
+By default, ``compose()``, ``substitute()`` and ``change_basis()`` retain each
+outer TPSA's active truncation order. The experimental ``**`` composition
+operator uses this same default. Pass the keyword-only ``full_order=True``
+to compute up to the common descriptor's order instead. The descriptor
+itself is not reduced when an output is truncated. Inner substitution
+polynomials are treated as stored polynomials: their active orders do not
+impose an additional cap on the output. This allows an exact first-order
+identity to be used without reducing the order of the outer TPSA.
 
 .. code-block:: python
 
-   from madng_tpsa import Descriptor, TpsaMap, TpsaTensor
+   from madng_tpsa import Descriptor, TpsaMap, TpsaTensor, compose
 
    d = Descriptor(('x',), order=6)
    x = d.var('x')
@@ -252,12 +241,12 @@ first-order identity to be used without reducing the order of the outer TPSA.
    g = TpsaMap([x + x**2])
    t = TpsaTensor([f, (x**2).truncate(4)])
 
-   a = g.pullback(f)                     # x**2, order 2
-   b = g.pullback(f, full_order=True)    # x**2 + 2*x**3 + x**4, order 6
+   a = compose(f, g)                     # x**2, order 2
+   b = compose(f, g, full_order=True)    # x**2 + 2*x**3 + x**4, order 6
    assert a.truncation_order == 2
    assert b.truncation_order == 6
-   assert (f << g) == a
-   assert t.compose(g).flat[0] == a
+   assert (f ** g) == a  # experimental
+   assert compose(t, g).flat[0] == a
    assert t.substitute(x=x+x**2, full_order=True).flat[0] == b
 
 This distinguishes re-expressing a truncated Taylor jet from composing a
@@ -422,7 +411,7 @@ allocations when ``full_order=True``.
    ``change_basis()`` substitutes **inputs only**. For a map ``M`` and a
    coordinate transformation ``X`` from new to old coordinates, the operation
    computes ``M`` composed with ``X`` (with the new descriptor labels), not
-   the conjugated map ``X^{-1} << M << X``. Vector components likewise are
+   the conjugated map ``compose(X.inverse(), M, X)``. Vector components likewise are
    not transformed by the Jacobian of the coordinate change. Neither
    invertibility nor symplecticity is checked. A complex coordinate change
    does not automatically change the Poisson pair factors; see
@@ -457,4 +446,4 @@ API reference
 .. autoclass:: madng_tpsa.tensor.TpsaTensor
    :members:
    :inherited-members:
-   :special-members: __getitem__, __setitem__, __len__, __iter__, __contains__, __neg__, __add__, __sub__, __mul__, __truediv__, __matmul__, __lshift__, __rrshift__
+   :special-members: __getitem__, __setitem__, __len__, __iter__, __contains__, __neg__, __add__, __sub__, __mul__, __truediv__, __matmul__, __pow__

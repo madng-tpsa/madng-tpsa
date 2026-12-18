@@ -12,7 +12,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from madng_tpsa import ComplexTpsa, Descriptor, Tpsa, TpsaMap, TpsaTensor
+from madng_tpsa import ComplexTpsa, Descriptor, Tpsa, TpsaMap, TpsaTensor, compose
 from madng_tpsa._cffi import ffi
 
 
@@ -294,7 +294,7 @@ def test_compose_two_maps_returns_a_map_with_correct_labels() -> None:
     k = d.param('maptest_k')
     outer = TpsaMap((x + k, px))
     inner = TpsaMap((2 * x, px + k))
-    composed = outer.compose(inner)
+    composed = compose(outer, inner)
 
     assert isinstance(composed, TpsaMap)
     assert composed.component_names == d.var_names
@@ -306,7 +306,7 @@ def test_composition_does_not_mutate_either_operand() -> None:
     x, px = d.vars()
     outer = TpsaMap((x + 2 * px, px))
     inner = TpsaMap((x + 1, 3 * px))
-    composed = outer.compose(inner)
+    composed = compose(outer, inner)
 
     np.testing.assert_allclose(composed.evaluate((2, 4)), (27, 12))
     np.testing.assert_allclose(outer.evaluate((2, 4)), (10, 4))
@@ -324,7 +324,7 @@ def test_composition_reconciles_parameter_sets() -> None:
     x, px = d1.vars()
     outer = TpsaMap((x + d1.param('union_map_k'), px))
     inner = TpsaMap((2 * d2.var('union_map_x'), d2.var('union_map_px')))
-    result = outer.compose(inner)
+    result = compose(outer, inner)
 
     assert result.descriptor.param_names == ('union_map_k',)
     np.testing.assert_allclose(result.evaluate((3, 4), param_values=(5,)), (11, 4))

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
     from ._typing import DerivativeDirection, DerivativeSpec
     from .descriptor import Descriptor
+    from .map import TpsaMap
 
 import operator
 from numbers import Integral
@@ -504,7 +505,16 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
 
         return NotImplemented
 
-    def __pow__(self, other: ComplexTpsa | Tpsa | SupportsFloat | SupportsComplex) -> ComplexTpsa:
+    def __pow__(
+        self, other: ComplexTpsa | Tpsa | SupportsFloat | SupportsComplex | TpsaMap
+    ) -> ComplexTpsa:
+        from .composition import compose
+        from .map import TpsaMap
+
+        if isinstance(other, TpsaMap):
+            result = compose(self, other)
+            assert isinstance(result, ComplexTpsa)
+            return result
         if isinstance(other, ComplexTpsa):
             return self._binary_op(other, 'mad_ctpsa_pow')
 

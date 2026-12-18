@@ -93,10 +93,10 @@ The inherited generic methods
 partial derivatives and preserve parameter dependence. See :doc:`tpsa_tensor`
 and ``examples/05_tpsamap_derivatives.py``.
 
-Composition, substitution, translation and pullback
----------------------------------------------------
+Composition, substitution and translation
+-----------------------------------------
 
-``left << right`` and ``left.compose(right)`` mean :math:`left\circ right`.
+``compose(left, right)`` means :math:`left\circ right`.
 Descriptor parameters are automatically carried through substitution unchanged:
 
 .. math::
@@ -105,20 +105,20 @@ Descriptor parameters are automatically carried through substitution unchanged:
 
 .. code-block:: python
 
+   from madng_tpsa import compose
+
    left = TpsaMap([q + k, p], descriptor=d)
    right = TpsaMap([2*q, p], descriptor=d)
-   combined = left << right          # (2*q + k, p)
+   combined = compose(left, right)   # (2*q + k, p)
    translated = left.translate((1., 0.))  # left(q + 1, p; k)
    observable = q**2 + p
-   transformed = right.pullback(observable)  # observable composed with right
+   transformed = compose(observable, right)
+   assert (left ** right).is_close(combined)  # experimental
 
-Each output retains the corresponding outer polynomial's active truncation
-order by default, including scalar pullbacks. Use
-``left.compose(right, full_order=True)`` or
-``right.pullback(observable, full_order=True)`` for composition through the
-common descriptor's order. Both composition operators use the default;
-see :ref:`composition-order` for the distinction between an exact polynomial
-and a truncated Taylor jet. The inner map is treated as a stored polynomial.
+Each binary composition retains the corresponding outer polynomial's active
+truncation order by default. Use ``compose(left, right, full_order=True)``
+to compute through the common descriptor's order. See :doc:`composition`
+and :ref:`composition-order` for the precise grouping and truncation policy.
 
 To explicitly substitute variables or parameters, use the inherited
 :meth:`~madng_tpsa.tensor.TpsaTensor.substitute` method. Supply whole input
@@ -220,29 +220,18 @@ instead of preserving an arbitrary subclass whose auxiliary state has no
 defined transformation.
 
 
-Canonical sign convention and composition operators
-----------------------------------------------------
+Canonical sign convention and composition
+-----------------------------------------
 
 For canonical coordinate pairs ``(q1, p1, q2, p2, ...)``, define the
 antisymmetric matrix ``S`` as block-diagonal copies of ``[[0, 1], [-1, 0]]``.
 
-``M << N`` means ``M.compose(N)`` (ordinary composition), while ``M >> N``
-means ``N.compose(M)`` (Dragt's reversed ordering). For an arbitrary-rank
-TPSA tensor ``T`` or a scalar observable ``f``, the following are equivalent:
-
-.. code-block:: python
-
-   T << M  # T.compose(M)
-   M >> T  # T.compose(M)
-   f << M  # M.pullback(f), i.e. f composed with M
-   M >> f  # M.pullback(f), i.e. f composed with M
-
-The operators represent **ordinary substitution**, never an implicit inverse
-pullback. ``f >> M`` is unsupported; use ``M.inverse().pullback(f)`` explicitly
-when an inverse pullback is intended.
-
-``M ^ n`` is n-fold composition with ``n >= 0``; it is **not** a
-componentwise polynomial power. ``@`` denotes tensor matrix multiplication.
+Use ``compose(f, M)`` for the ordinary scalar pullback, and
+``compose(f, M.inverse())`` for the inverse pullback.
+``M.composition_power(n)`` is the right-associated n-fold composition,
+with ``n >= 0``. ``@`` denotes tensor matrix multiplication.
+The experimental ``**`` syntax represents composition only with a map
+on the right; there is no operator for composition powers.
 
 
 API reference
@@ -251,4 +240,4 @@ API reference
 .. autoclass:: madng_tpsa.map.TpsaMap
    :members:
    :inherited-members:
-   :special-members: __getitem__, __setitem__, __getattr__, __len__, __iter__, __contains__, __neg__, __add__, __sub__, __mul__, __truediv__, __matmul__, __lshift__, __rshift__, __xor__
+   :special-members: __getitem__, __setitem__, __getattr__, __len__, __iter__, __contains__, __neg__, __add__, __sub__, __mul__, __truediv__, __matmul__, __pow__

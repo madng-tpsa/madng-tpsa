@@ -11,7 +11,15 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from madng_tpsa import ComplexTpsa, Descriptor, Tpsa, TpsaMap, TpsaTensor, TpsaVectorField
+from madng_tpsa import (
+    ComplexTpsa,
+    Descriptor,
+    Tpsa,
+    TpsaMap,
+    TpsaTensor,
+    TpsaVectorField,
+    compose,
+)
 
 
 def _d(
@@ -34,8 +42,8 @@ def test_inverse_of_polynomial_shear_and_both_composition_orders() -> None:
     inverse = mapping.inverse()
     assert isinstance(inverse, TpsaMap)
     np.testing.assert_allclose(inverse.evaluate((2, 3)), (-7, 3))
-    np.testing.assert_allclose(mapping.compose(inverse).evaluate((2, 3)), (2, 3))
-    np.testing.assert_allclose(inverse.compose(mapping).evaluate((2, 3)), (2, 3))
+    np.testing.assert_allclose(compose(mapping, inverse).evaluate((2, 3)), (2, 3))
+    np.testing.assert_allclose(compose(inverse, mapping).evaluate((2, 3)), (2, 3))
     np.testing.assert_allclose(mapping.evaluate((2, 3)), (11, 3))
 
 
@@ -46,7 +54,7 @@ def test_inverse_with_parameter_identity_and_no_operand_mutation() -> None:
     mapping = TpsaMap([q + p + k, p])
     inv = mapping.inverse()
     np.testing.assert_allclose(inv.evaluate((4, 3), param_values=(2,)), (-1, 3))
-    np.testing.assert_allclose(mapping.compose(inv).evaluate((4, 3), param_values=(2,)), (4, 3))
+    np.testing.assert_allclose(compose(mapping, inv).evaluate((4, 3), param_values=(2,)), (4, 3))
     np.testing.assert_allclose(mapping.evaluate((4, 3), param_values=(2,)), (9, 3))
 
 
@@ -57,7 +65,7 @@ def test_inverse_complex_map() -> None:
     inv = mapping.inverse()
     assert inv.is_complex
     np.testing.assert_allclose(inv.evaluate((2, 3)), (2 - 9j, 3))
-    np.testing.assert_allclose(mapping.compose(inv).evaluate((2, 3)), (2, 3))
+    np.testing.assert_allclose(compose(mapping, inv).evaluate((2, 3)), (2, 3))
 
 
 def test_inverse_rejects_nonzero_constant_and_singular_linear_part() -> None:
@@ -238,7 +246,7 @@ def test_pullback_polynomial_with_parameters() -> None:
     k = d.param('alg_k')
     mapping = TpsaMap([q + p, 2 * p])
     function = q * q + k * p
-    pulled = mapping.pullback(function)
+    pulled = compose(function, mapping)
     np.testing.assert_allclose(TpsaTensor([pulled]).evaluate((2, 3), param_values=(4,)), [49])
     np.testing.assert_allclose(TpsaTensor([function]).evaluate((2, 3), param_values=(4,)), [16])
 
@@ -246,12 +254,12 @@ def test_pullback_polynomial_with_parameters() -> None:
 def test_pullback_complex_promotion_and_descriptor_validation() -> None:
     d = _d()
     q, p = d.vars()
-    result = TpsaMap([q + 1j * p, p]).pullback(q * q)
+    result = compose(q * q, TpsaMap([q + 1j * p, p]))
     assert isinstance(result, ComplexTpsa)
     np.testing.assert_allclose(TpsaTensor([result]).evaluate((2, 3)), [-5 + 12j])
     other = Descriptor(var_names=('alg_bad_q', 'alg_bad_p'), order=5)
     with pytest.raises(ValueError, match='descriptor'):
-        TpsaMap(d).pullback(other.var('alg_bad_q'))
+        compose(other.var('alg_bad_q'), TpsaMap(d))
 
 
 def test_add_subtract_negate_scale_are_componentwise() -> None:
@@ -321,7 +329,7 @@ def test_native_translation_agrees_with_explicit_polynomial_composition() -> Non
     mapping = TpsaMap([q**2 + k * p, p**2 + q * k])
     translated = mapping.translate((1, -2))
     substitution = TpsaMap([q + 1, p - 2])
-    composed = mapping.compose(substitution)
+    composed = compose(mapping, substitution)
 
     for point, param in [((0.0, 0.0), 2.0), ((2.0, 3.0), -1.0)]:
         np.testing.assert_allclose(
@@ -500,7 +508,7 @@ def test_align_descriptors_promotes_converted_operands() -> None:
     q, p = d.vars()
     real = TpsaTensor([q + d.param('alg_k'), p])
     complex_map = TpsaMap([q + 1j * p, p])
-    result = real.compose(complex_map)
+    result = compose(real, complex_map)
     assert result.is_complex
     assert all(isinstance(tpsa, ComplexTpsa) for tpsa in result.flat)
     np.testing.assert_allclose(result.evaluate((2, 3), param_values=(4,)), (6 + 3j, 3))
@@ -556,11 +564,11 @@ def test_inverse_with_parameter_only_terms_has_formal_identities() -> None:
     assert np.all(mapping.const_part == 0)
     inverse = mapping.inverse()
     identity = TpsaMap(d)
-    _assert_coefficients_small(mapping.compose(inverse) - identity)
-    _assert_coefficients_small(inverse.compose(mapping) - identity)
+    _assert_coefficients_small(compose(mapping, inverse) - identity)
+    _assert_coefficients_small(compose(inverse, mapping) - identity)
     for values, param in [((0.01, 0.02), 0.03), ((-0.02, 0.04), -0.02)]:
         np.testing.assert_allclose(
-            mapping.compose(inverse).evaluate(values, param_values=(param,)),
+            compose(mapping, inverse).evaluate(values, param_values=(param,)),
             values,
             atol=1e-9,
         )
@@ -580,8 +588,8 @@ def test_partial_inverse_mixed_selected_and_unselected_variables() -> None:
     partial = mapping.partial_inverse(selected)
     selection_map = TpsaMap([mapping.part_q, p, mapping.part_y, py])
     identity = TpsaMap(d)
-    _assert_coefficients_small(selection_map.compose(partial) - identity)
-    _assert_coefficients_small(partial.compose(selection_map) - identity)
+    _assert_coefficients_small(compose(selection_map, partial) - identity)
+    _assert_coefficients_small(compose(partial, selection_map) - identity)
 
 
 def test_canonical_labels_are_positional_not_inferred() -> None:

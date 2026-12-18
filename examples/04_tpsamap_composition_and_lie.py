@@ -1,6 +1,6 @@
 """Composition, inversion, parameters, and Lie-map operations."""
 
-from madng_tpsa import Descriptor, TpsaMap, TpsaVectorField
+from madng_tpsa import Descriptor, TpsaMap, TpsaVectorField, compose, exp_poisson
 
 descriptor = Descriptor(
     var_names=['q', 'p'],
@@ -32,9 +32,13 @@ print(drift)
 print()
 # TpsaMap(q = q + p, p = p)
 
-# Composition convention:
-# left << right == left(right(z))
-one_step = drift << kick
+# Composition convention: compose(left, right) == left(right(z)).
+one_step = compose(drift, kick)
+# Experimental syntax; prefer compose() in production code.
+assert (drift**kick).is_close(one_step)
+# Lie exponentiation returns a concrete map, with no deferred proxy.
+flow = exp_poisson(q**2 / 2)
+assert compose(flow, exp_poisson(-(q**2) / 2)).is_close(TpsaMap(descriptor))
 
 print('Drift after kick:')
 print(one_step)
@@ -93,7 +97,7 @@ print()
 # TpsaMap(q = q - p, p = p + q²·k - 2·q·p·k + ...)
 
 print('Compose map with its inverse:')
-identity_check = one_step << inverse
+identity_check = compose(one_step, inverse)
 print(identity_check)
 print()
 # TpsaMap(q = q, p = p)

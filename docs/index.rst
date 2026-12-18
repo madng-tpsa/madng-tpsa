@@ -56,17 +56,16 @@ Quick start
    # [[ 1.   1. ]
    #  [-0.3  1. ]]
 
-Composition follows mathematical ordering:
+Composition follows mathematical ordering and is evaluated right to left:
 
-.. code-block:: text
+.. code-block:: python
 
-   left << right == left(right(z))
+   from madng_tpsa import compose
 
-Alternative, Dragt notation can be used:
+   combined = compose(left, middle, right)
+   # Experimental equivalent: left ** middle ** right
 
-.. code-block:: text
-
-   right >> left == left << right == left(right(z))
+Prefer ``compose`` to the experimental operator. See :doc:`composition`.
 
 Hamiltonian and Lie operations assume descriptor variables are ordered in
 canonical pairs,

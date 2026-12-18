@@ -12,6 +12,7 @@ from madng_tpsa import (
     TpsaTensor,
     TpsaVector,
     TpsaVectorField,
+    compose,
 )
 
 
@@ -31,7 +32,7 @@ def test_component_orders_and_ownership(
     view = parent[:, ::-1].transpose()
     inner = x + x**2
     if operation == 'compose':
-        result = view.compose(TpsaMap([inner]), full_order=full_order)
+        result = compose(view, TpsaMap([inner]), full_order=full_order)
     elif operation == 'substitute':
         result = view.substitute(x=inner, full_order=full_order)
     else:
@@ -87,17 +88,17 @@ def test_implicit_parameter_identity_and_descriptor_union() -> None:
     f = (d.var('x') ** 2).truncate(2)
     x = bigger.var('x')
     inner = TpsaMap([x + x**2])
-    result = inner.pullback(f)
+    result = compose(f, inner)
     assert result.descriptor is bigger
     assert result.truncation_order == 2
     assert result.monomial_coeffs() == {(2, 0, 0): 1.0}
-    full = inner.pullback(f, full_order=True)
+    full = compose(f, inner, full_order=True)
     assert full.truncation_order == 6
     assert full.monomial_coeffs() == {(2, 0, 0): 1.0, (3, 0, 0): 2.0, (4, 0, 0): 1.0}
     # A first-order implicit identity must not cap the outer polynomial.
     q = bigger.constant(0.0)
     q[0, 3, 0] = 2.0
-    assert inner.pullback(q).monomial_coeffs() == {(0, 3, 0): 2.0}
+    assert compose(q, inner).monomial_coeffs() == {(0, 3, 0): 2.0}
 
 
 def test_operators_and_subclasses() -> None:
@@ -107,15 +108,13 @@ def test_operators_and_subclasses() -> None:
     m = TpsaMap([x + x**2, y])
     outer = TpsaMap([f, y])
     field = TpsaVectorField([f, y])
-    assert (f << m).truncation_order == 2
-    assert (m >> f).truncation_order == 2
-    for result in (outer << m, m >> outer, outer.substitute(x=x + x**2)):
+    assert (f**m).truncation_order == 2
+    for result in (outer**m, compose(outer, m), outer.substitute(x=x + x**2)):
         assert isinstance(result, TpsaMap)
         assert result.flat[0].truncation_order == 2
-    assert outer.compose(m, full_order=True).flat[0].truncation_order == 4
-    assert isinstance(field.compose(m), TpsaVector)
-    assert field.compose(m).flat[0].truncation_order == 2
-    assert field.compose(m, full_order=True).flat[0].truncation_order == 4
+    assert compose(outer, m, full_order=True).flat[0].truncation_order == 4
+    with pytest.raises(TypeError, match='vector field'):
+        compose(field, m)
     assert isinstance(field.substitute(x=x + x**2), TpsaVectorField)
     assert field.substitute(x=x + x**2, full_order=True).flat[0].truncation_order == 4
     vector = TpsaVector([f, y])
@@ -149,8 +148,8 @@ def test_low_order_inner_identity_does_not_cap_outer() -> None:
     x = d.var('x')
     f = (x**4).truncate(4)
     inner = TpsaMap([x.truncate(1)])
-    assert inner.pullback(f).truncation_order == 4
-    assert inner.pullback(f).monomial_coeffs() == {(4,): 1.0}
+    assert compose(f, inner).truncation_order == 4
+    assert compose(f, inner).monomial_coeffs() == {(4,): 1.0}
 
 
 def test_complex_promotion_preserves_source_order() -> None:

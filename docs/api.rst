@@ -9,6 +9,7 @@ API reference
    complex_tpsa
    tpsa_tensor
    tpsa_map
+   composition
    formatting
    paths
    exceptions

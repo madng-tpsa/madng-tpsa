@@ -10,7 +10,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from madng_tpsa import ComplexTpsa, Descriptor, Tpsa, TpsaMap, TpsaVector, TpsaVectorField
+from madng_tpsa import (
+    ComplexTpsa,
+    Descriptor,
+    Tpsa,
+    TpsaMap,
+    TpsaVectorField,
+    compose,
+)
 
 
 class _CustomField(TpsaVectorField[Tpsa]):
@@ -142,18 +149,17 @@ def test_vector_field_container_operations_preserve_type(operation: str) -> None
         assert not field.is_complex
 
 
-def test_vector_field_compose_is_componentwise_substitution() -> None:
-    """This is F(M(z)) in coordinates, not the geometric pushforward M_*F."""
+def test_vector_field_requires_explicit_substitution() -> None:
+    """Component substitution is not geometric transformation of a field."""
     d = _descriptor()
     q, p = d.vars()
     field = TpsaVectorField([q**2, p])
     mapping = TpsaMap([q + p, 2 * p])
 
-    substituted = field.compose(mapping)
-
-    assert type(substituted) is TpsaVector
-    assert type(substituted) is not TpsaVectorField
-    assert type(substituted) is not TpsaMap
+    with pytest.raises(TypeError, match='vector field'):
+        compose(field, mapping)
+    substituted = field.substitute(mapping.components)
+    assert type(substituted) is TpsaVectorField
     np.testing.assert_allclose(substituted.evaluate((2, 3)), (25, 6))
 
 

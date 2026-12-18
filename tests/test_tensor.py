@@ -13,7 +13,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from madng_tpsa import ComplexTpsa, Descriptor, Tpsa, TpsaMap, TpsaTensor
+from madng_tpsa import ComplexTpsa, Descriptor, Tpsa, TpsaMap, TpsaTensor, compose
 from madng_tpsa._cffi import ffi
 
 
@@ -470,7 +470,7 @@ def test_compose_rank_two_with_params_and_complex_substitution() -> None:
     inner = TpsaMap((x, px)).to_complex()
     inner.flat[0].const_part = 1 + 1j
 
-    result = outer.compose(inner)
+    result = compose(outer, inner)
     assert isinstance(result, TpsaTensor)
     assert result.shape == (2, 2)
     assert result.is_complex
@@ -494,7 +494,7 @@ def test_tensor_composition_does_not_add_output_coordinates() -> None:
     x, px = d.vars()
     tensor = TpsaTensor([[x + 1, px], [x * x, px * px]])
     inner = TpsaMap((x + 1, px + 2))
-    result = tensor.compose(inner)
+    result = compose(tensor, inner)
     assert type(result) is TpsaTensor
     assert result.shape == tensor.shape
     np.testing.assert_allclose(result.evaluate((2, 3)), [[4, 5], [9, 25]])

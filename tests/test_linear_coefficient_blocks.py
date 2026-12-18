@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from madng_tpsa import Descriptor, TpsaMap, TpsaTensor
+from madng_tpsa import Descriptor, TpsaMap, TpsaTensor, compose
 
 
 @pytest.mark.parametrize('complex_', [False, True])
@@ -68,7 +68,7 @@ def test_origin_jacobian_and_lazy_parameter_identities(complex_, with_params):
         assert ptrs[d.num_vars + i] == param.ptr
         assert param.param_grad() == list(np.eye(d.num_params)[i])
     identity = TpsaMap(d)
-    restored = m.compose(identity)
+    restored = compose(m, identity)
     np.testing.assert_array_equal(
         restored.evaluate_jacobian(wrt='all'), m.evaluate_jacobian(wrt='all')
     )

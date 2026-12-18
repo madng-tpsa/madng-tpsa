@@ -6,7 +6,7 @@ transient CFFI pointers beyond the lifetime of their owning TPSAs.
 
 import numpy as np
 
-from madng_tpsa import ComplexTpsa, Descriptor, TpsaMap, TpsaTensor, TpsaVectorField
+from madng_tpsa import ComplexTpsa, Descriptor, TpsaMap, TpsaTensor, TpsaVectorField, compose
 
 d = Descriptor(var_names=('q', 'p'), param_names=('k',), order=5, param_order=2)
 q, p = d.vars()
@@ -189,7 +189,7 @@ print('Tensor descriptor conversion:', tensor.change_descriptor(d).shape)
 print('Tensor evaluation:', tensor.evaluate((1, 2), param_values=(3,)))
 print('Tensor derivative:', tensor.partial_derivative('q', 'k').shape)
 print('Tensor Hessian shape:', tensor.derivative_tensor(2).shape)
-print('Tensor composition:', tensor.compose(TpsaMap(d)).shape)
+print('Tensor composition:', compose(tensor, TpsaMap(d)).shape)
 
 # Symbolic substitution preserves tensor shape and the descriptor's inputs.
 print('Tensor with variables set to zero:', tensor.substitute(0.0))
@@ -233,8 +233,8 @@ print(
 )
 print('Map descriptor conversion:', map_.change_descriptor(d).shape)
 print('Map translation:', map_.translate((1, 0)).evaluate((2, 3), param_values=(4,)))
-print('Map pullback:', map_.pullback(q**2).get((0, 4, 0)))
-print('Map composition:', (map_ << identity))
+print('Scalar composition:', compose(q**2, map_).get((0, 4, 0)))
+print('Map composition:', compose(map_, identity))
 
 # Map extension adds a new identity output in descriptor order.
 d_extended = Descriptor(var_names=('q', 'p', 'r'), param_names=('k',), order=5)

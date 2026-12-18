@@ -31,14 +31,12 @@ if TYPE_CHECKING:
         BasisTransformation,
         DerivativeGroup,
         DerivativeSpec,
-        MapSeriesT,
         Nested,
         Scalar,
         SubstitutionGroup,
         TpsaSeries,
     )
     from .formatting import FormatStringStyle, FormatStyle, LatexExpression, PrintableTable
-    from .map import TpsaMap
 
 import json
 from math import prod
@@ -668,6 +666,10 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         return self._inplace(other, 'div')
 
     def __ipow__(self, other):
+        from .map import TpsaMap
+
+        if isinstance(other, TpsaMap):
+            return NotImplemented  # Composition rebinds; it never mutates operands.
         return self._inplace(other, 'pow')
 
     def __len__(self) -> int:
@@ -1149,35 +1151,14 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
         return evaluate(self, var_values, param_values)
 
-    def compose(
-        self, other: TpsaMap[MapSeriesT], *, full_order: bool = False
-    ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
-        """Return the composition ``self ∘ other``.
-
-        ``other`` must contain one component for every descriptor variable. Descriptor
-        parameters are automatically appended as identity substitutions.
-        Each output retains the corresponding outer component's active truncation
-        order by default. With ``full_order=True``, compute to the common descriptor's
-        order instead. The inner map is treated as a stored polynomial: its active
-        orders do not cap the output (e.g. a first-order identity is exact).
-        Nonzero constant terms may invalidate the interpretation as a Taylor jet.
-        """
+    def __pow__(self, other):
+        """Experimental composition with a map; prefer the compose function."""
+        from .composition import compose
         from .map import TpsaMap
 
         if not isinstance(other, TpsaMap):
-            err_mess = f'Can only compose with a TpsaMap! Got {type(other)}'
-            raise TypeError(err_mess)
-        if other.size != self.num_vars:
-            err_mess = f'Expected a map with {self.num_vars} components, got {other.size}'
-            raise ValueError(err_mess)
-
-        left, right, _ = _align_descriptors(
-            self, other, extend_left=False, extend_right=True, allow_var_reordering=True
-        )
-
-        return left._compose_native(
-            right.size + right.num_params, right.pointer_array_with_params, full_order=full_order
-        )
+            return NotImplemented
+        return compose(self, other)
 
     def change_basis(
         self,
@@ -1344,33 +1325,43 @@ class TpsaTensor(Generic[TpsaSeriesT]):
     def _compose_native(
         self, nb: int, mb: ffi.CData, *, full_order: bool = False
     ) -> TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]:
-        """Compose already-aligned TPSAs with a descriptor-ordered pointer array."""
+        """Compose stored polynomials in homogeneous output-order batches."""
         zero = self.descriptor.complex_zero if self.is_complex else self.descriptor.zero
-        order = self.descriptor.order
-        # Keep the native batch homogeneous, then enforce per-output active orders.
-        result = [zero(order=order) for _ in range(self.size)]
-        mc = ffi.new('void*[]', [value.ptr for value in result])
+        sources = self.flat
+        orders = [
+            self.descriptor.order if full_order else source.truncation_order for source in sources
+        ]
+        result = [zero(order=order) for order in orders]
+        groups: dict[int, list[int]] = {}
+        for i, order in enumerate(orders):
+            groups.setdefault(order, []).append(i)
 
-        # MAD-NG currently scans abs(na) instead of nb pointers for aliasing.
-        # Pad the backing array, but keep the actual substitution count unchanged.
-        # Remove once the alias check in mad_tpsa_comp.c uses sb instead of sa.
-        if self.size > nb:
-            mb = ffi.new('void*[]', [*mb, *([ffi.NULL] * (self.size - nb))])
-
-        args = (-self.size, self.pointer_array, nb, mb, mc)
+        # Keep all outer coefficients, even when the substitution has constants.
+        # Only the target algebra is truncated; products cannot regain total
+        # degree once discarded, since every exponent is nonnegative.
         if self.is_complex:
-            status = lib.madng_ctpsa_protected_map_binary_call(lib.mad_ctpsa_compose, *args)
+            protected = lib.madng_ctpsa_protected_map_binary_call
+            native = lib.mad_ctpsa_compose
         else:
-            status = lib.madng_tpsa_protected_map_binary_call(lib.mad_tpsa_compose, *args)
-        if status:
-            self.flat[0]._raise_mad_error()
-        if not full_order:
-            result = [
-                value.truncate(source.truncation_order)
-                if source.truncation_order < order
-                else value
-                for source, value in zip(self.flat, result, strict=True)
-            ]
+            protected = lib.madng_tpsa_protected_map_binary_call
+            native = lib.mad_tpsa_compose
+        for order, indices in groups.items():
+            if order == 0 and not full_order:
+                # An order-zero outer polynomial is exactly constant.
+                for i in indices:
+                    result[i].const_part = sources[i].const_part
+                continue
+            # The first input must have the highest represented degree for
+            # native required-monomial traversal on older GTPSA revisions.
+            indices.sort(key=lambda i: sources[i].degree, reverse=True)
+            count = len(indices)
+            ma = ffi.new('void*[]', [sources[i].ptr for i in indices])
+            mc = ffi.new('void*[]', [result[i].ptr for i in indices])
+            # Older GTPSA scans abs(na) instead of nb pointers for aliasing.
+            padded = ffi.new('void*[]', [*mb, *([ffi.NULL] * (count - nb))]) if count > nb else mb
+            status = protected(native, -count, ma, nb, padded, mc)
+            if status:
+                sources[indices[0]]._raise_mad_error()
         return cast(
             'TpsaTensor[Tpsa] | TpsaTensor[ComplexTpsa]',
             self._new_like(cast('Sequence[TpsaSeriesT]', result)),

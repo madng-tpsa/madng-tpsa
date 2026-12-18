@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import madng_tpsa.tensor as tensor_module
-from madng_tpsa import Descriptor, TpsaMap, TpsaTensor
+from madng_tpsa import Descriptor, TpsaMap, TpsaTensor, compose
 from madng_tpsa._cffi import ffi
 
 
@@ -52,7 +52,7 @@ def test_native_compose_alias_padding(
 
     monkeypatch.setattr(tensor_module, 'lib', CheckedLib())
     if operation == 'compose':
-        result = tensor.compose(TpsaMap([2 * x, px]))
+        result = compose(tensor, TpsaMap([2 * x, px]))
     else:
         result = tensor.substitute(x=2 * x)
 

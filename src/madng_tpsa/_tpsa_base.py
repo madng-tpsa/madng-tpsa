@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import DTypeLike
 
-    from ._typing import BasisTransformation, DerivativeDirection, Nested, Scalar
+    from ._typing import BasisTransformation, DerivativeDirection, Nested, Scalar, SubstitutionGroup
     from .complex_tpsa import ComplexTpsa
     from .formatting import FormatStringStyle, FormatStyle, LatexExpression, PrintableTable
     from .tpsa import Tpsa
@@ -215,6 +215,24 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
 
         result = evaluate(self, var_values, param_values)
         return result.item() if result.ndim == 0 else result
+
+    def substitute(
+        self,
+        var_subs: SubstitutionGroup | None = None,
+        param_subs: SubstitutionGroup | None = None,
+        /,
+        *,
+        full_order: bool = False,
+        **substitutions: Scalar | Tpsa | ComplexTpsa,
+    ) -> Tpsa | ComplexTpsa:
+        """Simultaneously substitute variables and parameters in this scalar."""
+        from .tensor import TpsaTensor
+
+        return (
+            TpsaTensor([self], copy=False)
+            .substitute(var_subs, param_subs, full_order=full_order, **substitutions)
+            .flat[0]
+        )
 
     def change_basis(
         self,
@@ -633,6 +651,10 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         return self._inplace(other, 'div')
 
     def __ipow__(self, other):
+        from .map import TpsaMap
+
+        if isinstance(other, TpsaMap):
+            return NotImplemented
         return self._inplace(other, 'pow')
 
     def _coefficient_array(self) -> np.ndarray:

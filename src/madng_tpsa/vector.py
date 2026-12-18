@@ -24,7 +24,6 @@ if TYPE_CHECKING:
         SubstitutionGroup,
         TpsaSeries,
     )
-    from .map import TpsaMap
     from .tpsa import Tpsa
 
 from collections.abc import Sequence
@@ -551,6 +550,8 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         This shifts the map's *arguments*, not its output:
         ``M(z + offsets, k)``, rather than ``M(z, k) + offsets``.
         """
+        from .composition import compose
+
         offsets = tuple(offsets)
         if len(offsets) != self.num_vars:
             err_mess = f'Expected {self.num_vars} offsets, got {len(offsets)}'
@@ -576,7 +577,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
             ]
             return cast(
                 'TpsaVector[Tpsa] | TpsaVector[ComplexTpsa]',
-                self.compose(TpsaMap(substitutions)),
+                compose(self, TpsaMap(substitutions)),
             )
 
         source = self.to_complex() if complex_needed and not self.is_complex else self
@@ -935,13 +936,6 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         return cast('TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]', self._new_like(result))
 
     # TODO: G.lie_transform(F) = exp(lie_bracket(F, .)) G
-
-    def compose(
-        self, other: TpsaMap[MapSeriesT], *, full_order: bool = False
-    ) -> TpsaVector[Tpsa] | TpsaVector[ComplexTpsa]:
-        """Component substitution of a vector field with a map."""
-        # NEED to return a TpsaVector as this is substitution, not composition
-        return TpsaVector(super().compose(other, full_order=full_order).flat, copy=False)
 
     # ====================
     # === Typing Casts ===

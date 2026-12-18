@@ -7,14 +7,13 @@ around such an array, and adds map operations as methods to it.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast, overload
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from ._typing import (
         ArraySequence,
-        MapSeriesT,
         NormDefinition,
         Scalar,
         SelectionValue,
@@ -173,6 +172,14 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     # === Map Operations ===
     # ======================
 
+    def __rpow__(self, other):
+        """Experimental composition of a scalar observable with this map."""
+        from .composition import compose
+
+        if not isinstance(other, (Tpsa, ComplexTpsa, TpsaTensor)):
+            return NotImplemented
+        return compose(other, self)
+
     def non_symplectic_residual(
         self,
         var_values: Sequence[Scalar] | np.ndarray | None = None,
@@ -222,97 +229,58 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
 
         return dict(sorted(result.items())), worst_monomials
 
-    # We define the composition operators here, because every composition
-    # always involves a map. We use << (lshift) to represent regular
-    # composition (one can imagine it as the opening of the map's round
-    # brackets), and >> (rshift) to represent Dragt notation. The following
-    # are possible, for T a tensor of general rank, M a map, F a vector
-    # field, and f a scalar field:
-    #    T << M    T.compose(M)  -> TpsaTensor (purely geometric)
-    #    f << M    M.pullback(f) -> Tpsa
-    #    N << M    N.compose(M)  -> TpsaMap
-    #    F << M    F.compose(M)  -> TpsaVector (purely geometric)
-    #    M >> T    T.compose(M)  -> TpsaTensor (purely geometric)
-    #    M >> f    M.pullback(f) -> Tpsa
-    #    M >> N    N.compose(M)  -> TpsaMap
-    #    M >> F    F.compose(M)  -> TpsaVector (purely geometric)
+    def _composition_operand(self) -> TpsaMap:
+        """Return the coordinate-map view used by functional composition."""
+        return self
 
-    def __lshift__(self, other: TpsaMap) -> TpsaMap:
-        """Use ordinary composition: ``M << N`` means ``M.compose(N)``."""
-        if not isinstance(other, TpsaMap):
-            return NotImplemented
-        return self.compose(other)
+    def composition_power(self, n: int, *, full_order: bool = False) -> TpsaMap:
+        """Return the right-associated n-fold composition (n >= 0).
 
-    @overload
-    def __rlshift__(self, other: TpsaVectorField) -> TpsaVector: ...
-
-    @overload
-    def __rlshift__(self, other: TpsaTensor) -> TpsaTensor: ...
-
-    @overload
-    def __rlshift__(self, other: Tpsa | ComplexTpsa) -> Tpsa | ComplexTpsa: ...
-
-    def __rlshift__(
-        self, other: TpsaVectorField | TpsaTensor | Tpsa | ComplexTpsa
-    ) -> TpsaVector | TpsaTensor | Tpsa | ComplexTpsa:
-        """Substitute a map into a tensor or scalar: ``X << M``."""
-        if isinstance(other, (TpsaVectorField, TpsaTensor)):
-            return other.compose(self)
-        if isinstance(other, (Tpsa, ComplexTpsa)):
-            return self.pullback(other)
-        return NotImplemented
-
-    @overload
-    def __rshift__(self, other: TpsaMap) -> TpsaMap: ...
-
-    @overload
-    def __rshift__(self, other: TpsaVectorField) -> TpsaVector: ...
-
-    @overload
-    def __rshift__(self, other: TpsaTensor) -> TpsaTensor: ...
-
-    @overload
-    def __rshift__(self, other: Tpsa | ComplexTpsa) -> Tpsa | ComplexTpsa: ...
-
-    def __rshift__(
-        self, other: TpsaMap | TpsaVectorField | TpsaTensor | Tpsa | ComplexTpsa
-    ) -> TpsaMap | TpsaVector | TpsaTensor | Tpsa | ComplexTpsa:
-        """Use Dragt order: ``M >> X`` substitutes M into X.
-
-        For X a map or tensor, compute X.compose(M). For a scalar
-        observable f, compute the ordinary pullback f composed with M.
+        Each intermediate composition uses the normal active-order policy.
+        The grouping is significant for translated or differently truncated maps.
+        Use binary exponentiation only when the truncation ideal is invariant
+        under substitution (up to floating-point roundoff).
         """
-        if isinstance(other, (TpsaMap, TpsaVectorField, TpsaTensor)):
-            return other.compose(self)
-        if isinstance(other, (Tpsa, ComplexTpsa)):
-            return self.pullback(other)
-        return NotImplemented
+        from .composition import compose
 
-    def composition_power(self, n: int) -> TpsaMap:
-        """Compose the map repeatedly by binary exponentiation, for n >= 0.
-
-        Formal powers preserve the algebra under truncation for zero-constant
-        maps. Nonzero constants can invalidate formal rearrangement identities.
-        """
-        if isinstance(n, bool) or not isinstance(n, Integral):
+        if isinstance(n, (bool, np.bool_)) or not isinstance(n, Integral):
             error_message = 'Composition exponent must be an integer'
             raise TypeError(error_message)
         if n < 0:
             error_message = 'Composition exponent must be non-negative'
             raise ValueError(error_message)
-        result = self._new_like(self.descriptor.vars())
-        base = self
-        while n:
-            if n & 1:
-                result = result.compose(base)
-            n >>= 1
-            if n:
-                base = base.compose(base)
+        base = self._composition_operand()
+        if n == 0:
+            identity = base._new_like(base.descriptor.vars())
+            return identity.to_complex() if base.is_complex else identity
+        initial = compose(base, full_order=full_order)
+        # Total-degree truncation is invariant under centred substitution.
+        # Parameter identities preserve parameter caps; variable-specific
+        # caps need not survive mixing of coordinates. Only regroup powers
+        # when the effective uniform order and caps make it safe.
+        order = int(initial.truncation_orders[0])
+        can_square = (
+            np.all(initial.truncation_orders == order)
+            and np.all(initial.const_part == 0)
+            and all(cap >= order for cap in initial.descriptor.max_orders[: initial.num_vars])
+        )
+        if can_square:
+            power = initial
+            result = None
+            while n:
+                if n & 1:
+                    result = (
+                        power if result is None else compose(power, result, full_order=full_order)
+                    )
+                n >>= 1
+                if n:
+                    power = compose(power, power, full_order=full_order)
+            assert result is not None
+            return result
+        result = initial
+        for _ in range(1, n):
+            result = compose(base, result, full_order=full_order)
         return result
-
-    def __xor__(self, exponent: int) -> TpsaMap:
-        """``M ^ n`` is n-fold composition, not componentwise power."""
-        return self.composition_power(exponent)
 
     def inverse(self) -> TpsaMap[TpsaSeriesT]:
         """Return the formal inverse map about a zero-constant expansion point.
@@ -587,21 +555,6 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
             validate=validate, atol=atol, rtol=rtol, pair_factors=pair_factors
         )
 
-    def pullback(
-        self, function: Tpsa | ComplexTpsa, *, full_order: bool = False
-    ) -> Tpsa | ComplexTpsa:
-        """Return ``function ∘ self`` (ordinary, not inverse, pullback).
-
-        Preserve the function's active order unless ``full_order=True``.
-        """
-        if not isinstance(function, (Tpsa, ComplexTpsa)):
-            err_mess = 'Pullback requires a scalar TPSA'
-            raise TypeError(err_mess)
-        left, right, _ = _align_descriptors(
-            self, function, extend_left=True, extend_right=False, allow_var_reordering=True
-        )
-        return TpsaTensor([right], copy=False).compose(left, full_order=full_order).flat[0]
-
     def to_complex(self) -> TpsaMap[ComplexTpsa]:
         """Promote the components, preserving the TpsaMap container. Only for typing."""
         return cast('TpsaMap[ComplexTpsa]', super().to_complex())
@@ -609,14 +562,6 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
     # ====================
     # === Typing Casts ===
     # ====================
-
-    def compose(
-        self, other: TpsaMap[MapSeriesT], *, full_order: bool = False
-    ) -> TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]:
-        """Compose full coordinate maps, preserving the TpsaMap result type."""
-        return cast(
-            'TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]', super().compose(other, full_order=full_order)
-        )
 
     def substitute(
         self,

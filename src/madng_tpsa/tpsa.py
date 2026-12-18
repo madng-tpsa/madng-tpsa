@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from ._typing import DerivativeDirection, DerivativeSpec
     from .complex_tpsa import ComplexTpsa
     from .descriptor import Descriptor
+    from .map import TpsaMap
 
 import operator
 from numbers import Integral
@@ -558,12 +559,22 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         return NotImplemented
 
     @overload
+    def __pow__(self, other: TpsaMap) -> Tpsa | ComplexTpsa: ...
+
+    @overload
     def __pow__(self, other: Tpsa | SupportsFloat) -> Tpsa: ...
 
     @overload
     def __pow__(self, other: SupportsComplex) -> ComplexTpsa: ...
 
-    def __pow__(self, other: Tpsa | SupportsFloat | SupportsComplex) -> Tpsa | ComplexTpsa:
+    def __pow__(
+        self, other: Tpsa | SupportsFloat | SupportsComplex | TpsaMap
+    ) -> Tpsa | ComplexTpsa:
+        from .composition import compose
+        from .map import TpsaMap
+
+        if isinstance(other, TpsaMap):
+            return compose(self, other)
         if isinstance(other, Tpsa):
             self._check_compatible(other)
             result = self.descriptor.zero()
