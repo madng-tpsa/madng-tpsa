@@ -7,27 +7,41 @@ truncated multivariate power series.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, SupportsComplex, SupportsFloat, overload
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+    from typing import Any, Literal
+
+    from ._typing import DerivativeDirection, DerivativeSpec
+    from .complex_tpsa import ComplexTpsa
+    from .descriptor import Descriptor
+    from .map import TpsaMap
+
 import operator
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, Literal, SupportsComplex, SupportsFloat, overload
 
 import numpy as np
 
 from . import _cffi
 from ._cffi import ffi, lib
+from ._poisson import normalise_pair_factors
+from ._scalar import as_real_scalar, is_complex_scalar
 from ._tpsa_base import _TpsaBase
+from .descriptor import _NativeDescriptor
 from .errors import TpsaError
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from .complex_tpsa import ComplexTpsa
-    from .descriptor import Descriptor
-    from .formatting import FormatStyle
 
 
 class Tpsa(_TpsaBase[float, SupportsFloat]):
-    """A truncated power series in the algebraic space defined by a descriptor."""
+    """A truncated power series in the algebraic space defined by a descriptor.
+
+    Scalar TPSAs are mutable and own their native coefficient allocation.
+    Assignment to another Python name or insertion into a tensor does not
+    copy that allocation. ``const_part``, ``set()``, ``update()`` and
+    ``clear()`` modify the scalar itself and are visible through all aliases.
+    Use ``copy()``, ``copy.copy()`` or ``copy.deepcopy()`` for an independent
+    scalar with the same descriptor.
+    """
 
     __slots__ = ('_descriptor', '_ptr', '__weakref__')
 
@@ -43,77 +57,93 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         ),
     }
 
-    def __init__(self, descriptor: Descriptor, order: int | None = None) -> None:
+    def __init__(self, descriptor: Descriptor, truncation_order: int | None = None) -> None:
         """Create a zero series on ``descriptor``."""
-        if order is None:
-            order = lib.mad_tpsa_dflt
-
+        if truncation_order is None:
+            truncation_order = lib.mad_tpsa_dflt
+        else:
+            truncation_order = self._validate_degree(truncation_order, descriptor.order)
         self._descriptor = descriptor
-        self._ptr = lib.mad_tpsa_newd(descriptor.ptr, order)
+        self._ptr = lib.mad_tpsa_newd(descriptor.ptr, truncation_order)
         descriptor._tpsas[int(ffi.cast('uintptr_t', self._ptr))] = self
 
     @classmethod
     def from_ptr(
-        cls, ptr: Any, descriptor: Descriptor | None = None, *, owns: bool = False
+        cls, ptr: Any, descriptor: Descriptor | None = None, *, become_owner: bool = False
     ) -> Tpsa:
-        """Return the interned ``Tpsa`` for a raw C pointer.
+        """Retrieve an existing TPSA or adopt an unwrapped native allocation.
 
-        If a live ``Tpsa`` already wraps ``ptr`` it is returned directly, so
-        that at most one Python object exists per C allocation, preventing a
-        use-after-free if two owners existed for the same pointer.
+        An existing wrapper is returned regardless of the number of labelled
+        descriptors sharing its native descriptor.
+
+        For an unknown pointer, become_owner=True transfers ownership on success.
+        An explicit labelled descriptor is required in that case.
 
         Parameters
         ----------
         ptr:
             Raw CFFI TPSA pointer.
         descriptor:
-            Descriptor that owns this TPSA. When omitted it is inferred from
-            the pointer via ``mad_tpsa_desc``. Required if ``owns`` is False.
-        owns:
+            Labelled descriptor of this TPSA. Required for adoption of an
+            unknown pointer; optional when retrieving an existing wrapper.
+        become_owner:
             Set it to ``True`` only when ``ptr`` points to a freshly allocated
             C object that has no Python wrapper yet, i.e. the call site created
             the allocation and is handing ownership. The default ``False``
             treats an unknown pointer as a bug and will raise.
         """
+        if ptr == ffi.NULL:
+            err_mess = 'Cannot wrap a null TPSA pointer'
+            raise ValueError(err_mess)
         key = int(ffi.cast('uintptr_t', ptr))
+        native_desc_ptr = lib.mad_tpsa_desc(ptr)
+        native_desc = _NativeDescriptor.lookup(native_desc_ptr)
+        existing = None if native_desc is None else native_desc.tpsas.get(key)
 
-        if descriptor is not None:
-            existing = descriptor._tpsas.get(key)
-            if existing is not None:
-                return existing
-            if not owns:
-                message = (
-                    'No live Tpsa found for the given pointer. '
-                    'Pass owns=True to wrap a freshly allocated pointer.'
-                )
-                raise ValueError(message)
-        elif not owns:
-            message = 'A descriptor must be provided if owns is False.'
-            raise ValueError(message)
-        else:
-            from .descriptor import Descriptor
+        if existing is not None:
+            if descriptor is not None and existing.descriptor is not descriptor:
+                err_mess = 'TPSA is already wrapped with a different labelled descriptor'
+                raise ValueError(err_mess)
+            return existing
 
-            descriptor = Descriptor.from_ptr(lib.mad_tpsa_desc(ptr))
-            existing = descriptor._tpsas.get(key)
-            if existing is not None:
-                return existing
+        if not become_owner:
+            err_mess = (
+                'No live TPSA wrapper exists for this pointer. '
+                'Use become_owner=True to adopt a newly allocated TPSA.'
+            )
+            raise ValueError(err_mess)
 
-        t = cls.__new__(cls)
-        t._descriptor = descriptor
-        t._ptr = ptr
-        descriptor._tpsas[key] = t
-        return t
+        # From here onwards, the native allocation has no Python owner.
+        if descriptor is None:
+            err_mess = 'An explicit descriptor is required to adopt a newly allocated TPSA'
+            raise ValueError(err_mess)
+        if descriptor.ptr != native_desc_ptr:
+            err_mess = 'Supplied descriptor does not match the native TPSA'
+            raise ValueError(err_mess)
+
+        result = cls.__new__(cls)
+        result._descriptor = descriptor
+        result._ptr = ptr
+        descriptor._owner.tpsas[key] = result
+        return result
 
     def __del__(self) -> None:
         # The underlying object, or the library might have already been released,
         # if not release the handle now.
-        if getattr(self, '_ptr', None) is not None and getattr(_cffi, 'lib', None) is not None:
-            _cffi.lib.mad_tpsa_del(self._ptr)
+        ptr = getattr(self, '_ptr', None)
+        if ptr is not None:
             self._ptr = None
+            native_lib = getattr(_cffi, 'lib', None)
+            if native_lib is not None:
+                native_lib.mad_tpsa_del(ptr)
 
     @property
     def ptr(self) -> Any:
-        """Low-level TPSA pointer for consumers marshalling across an ABI."""
+        """Borrow the native TPSA pointer; keep this scalar alive while using it.
+
+        Do not free it or adopt it into another owning wrapper. Native writes
+        mutate this scalar and all aliases, including tensor components.
+        """
         return self._ptr
 
     @property
@@ -122,13 +152,13 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         return self._descriptor
 
     @property
-    def order(self) -> int:
+    def truncation_order(self) -> int:
         """Maximum order stored by this series."""
         highest_non_zero_order = False
         return lib.mad_tpsa_ord(self._ptr, highest_non_zero_order)
 
     @property
-    def max_nonzero_order(self) -> int:
+    def degree(self) -> int:
         """Highest order currently containing a non-zero coefficient."""
         highest_non_zero_order = True
         return lib.mad_tpsa_ord(self._ptr, highest_non_zero_order)
@@ -138,6 +168,11 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         """Constant coefficient of the series."""
         return lib.mad_tpsa_geti(self._ptr, 0)
 
+    @const_part.setter
+    def const_part(self, value: SupportsFloat) -> None:
+        """Mutate this scalar's constant coefficient, including all its aliases."""
+        lib.mad_tpsa_seti(self._ptr, 0, 0.0, as_real_scalar(value))
+
     def get(self, monomial: Iterable[int]) -> float:
         """Return the coefficient for ``monomial``."""
         monomial_orders = list(monomial)
@@ -145,16 +180,12 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         monomial_arr = ffi.new('unsigned char[]', monomial_orders)
         return lib.mad_tpsa_getm(self._ptr, len(monomial_orders), monomial_arr)
 
-    def set_const_part(self, value: SupportsFloat) -> None:
-        """Set the constant coefficient."""
-        lib.mad_tpsa_seti(self._ptr, 0, 0.0, float(value))
-
     def set(self, monomial: Iterable[int], value: SupportsFloat) -> None:
         """Set the coefficient for ``monomial``."""
         monomial_orders = list(monomial)
         self._check_monomial(monomial_orders)
         monomial_arr = ffi.new('unsigned char[]', monomial_orders)
-        lib.mad_tpsa_setm(self._ptr, len(monomial_orders), monomial_arr, 0.0, float(value))
+        lib.mad_tpsa_setm(self._ptr, len(monomial_orders), monomial_arr, 0.0, as_real_scalar(value))
 
     def monomial_coeffs(self, tol: SupportsFloat = 1e-14) -> dict[tuple[int, ...], float]:
         """Return stored coefficients larger than ``tol`` in absolute value.
@@ -176,6 +207,35 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
 
         return coeffs
 
+    def homogeneous(self, degree: int, *, wrt: str | tuple[str, ...] = 'all') -> Tpsa:
+        """Select combined ('all'), phase-space ('vars'), or parameter degree.
+
+        A tuple of argument names selects their summed degree.
+
+        Grouped selection retains the original total allocation order because
+        the selected terms can have a higher combined degree.
+        """
+        if wrt != 'all':
+            return self._homogeneous_grouped(degree, wrt)
+        degree = self._validate_degree(degree, self.truncation_order)
+        result = self.descriptor.zero(order=degree)
+        lib.mad_tpsa_getord(self._ptr, result._ptr, degree)
+        return result
+
+    def truncate(self, degree: int) -> Tpsa:
+        """Return the TPSA truncated through `degree`."""
+        degree = self._validate_degree(degree, self.truncation_order)
+        result = self.descriptor.zero(order=degree)
+        lib.mad_tpsa_cutord(self._ptr, result._ptr, degree + 1)
+        return result
+
+    def clear_order(self, degree: int) -> Tpsa:
+        """Return a copy with homogeneous order `degree` removed."""
+        degree = self._validate_degree(degree, self.truncation_order)
+        result = self.copy()
+        lib.mad_tpsa_clrord(result._ptr, degree)
+        return result
+
     def is_zero(self) -> bool:
         """Return whether this series has no non-zero coefficients."""
         return bool(lib.mad_tpsa_isnul(self._ptr))
@@ -190,65 +250,95 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
 
     def grad(self) -> list[float]:
         """First-order coefficients for the descriptor variables."""
-        num_vars = self.descriptor.num_vars
-        grad = []
-        for var_idx in range(num_vars):
-            monomial = [0] * num_vars
-            monomial[var_idx] = 1
-            grad.append(self.get(monomial))
-        return grad
+        return self.linear_coefficients.tolist()
 
     def param_grad(self) -> list[float]:
         """First-order coefficients for the descriptor parameters."""
-        attrs = self.descriptor._get_descriptor_attrs()
-        monomial_len = attrs.num_vars + attrs.num_params
-        param_grad = []
-        for param_idx in range(attrs.num_params):
-            monomial = [0] * monomial_len
-            monomial[attrs.num_vars + param_idx] = 1
-            param_grad.append(self.get(monomial))
-        return param_grad
+        return self.linear_param_coefficients.tolist()
 
     def copy(self) -> Tpsa:
         """Return an independent copy of this series."""
-        result = self.descriptor.zero()
+        result = self.descriptor.zero(order=self.truncation_order)
         lib.mad_tpsa_copy(self._ptr, result._ptr)
         return result
 
-    def integrate(self, variable: int | str | Tpsa) -> Tpsa:
-        """Return the formal integral with respect to ``variable``.
+    def integrate(self, wrt: DerivativeDirection) -> Tpsa:
+        """Return the formal integral with respect to ``wrt``.
 
         Parameters
         ----------
-        variable
+        wrt
             May be a label, a 1-based variable/parameter index, or a TPSA identity
             variable with exactly one first-order monomial of coefficient 1. See
             :meth:`_resolve_single_monomial` for accepted inputs.
         """
-        variable_index = self._integration_index(variable)
-        result = self.descriptor.zero()
+        variable_index = self._integration_index(wrt)
+        result = self.descriptor.zero(order=self.truncation_order)
         lib.mad_tpsa_integ(self._ptr, result._ptr, variable_index)
         return result
 
-    def derivative(self, variable: int | str | tuple[int, ...] | Tpsa) -> Tpsa:
-        """Return a partial derivative with respect to ``variable``.
+    def derivative(self, *wrt: DerivativeSpec, orders: Sequence[int] | None = None) -> Tpsa:
+        """Differentiate along one or more directions, optionally with multiplicities.
 
-        Parameters
-        ----------
-        variable
-            May be a label, a 1-based variable/parameter index, a monomial tuple,
-            or a TPSA with exactly one non-constant coefficient equal to one. See
-            :meth:`_resolve_single_monomial` for accepted inputs.
+        Examples: ``f.derivative(('k', 2), 'q')`` or
+        ``f.derivative(orders=(1, 0, 2))``. Direction indices are 1-based.
         """
-        result = self.descriptor.zero()
+        from ._derivatives import resolve_derivative_orders
 
-        monomial = self._resolve_single_monomial(variable)
-        monomial_arr = ffi.new('unsigned char[]', monomial)
-        lib.mad_tpsa_derivm(self._ptr, result._ptr, len(monomial), monomial_arr)
+        return self._derivative_from_orders(
+            resolve_derivative_orders(self.descriptor, *wrt, orders=orders)
+        )
+
+    def _derivative_from_orders(self, orders: tuple[int, ...]) -> Tpsa:
+        """Differentiate using an already validated exponent vector."""
+        if sum(orders) > self.truncation_order or not self.descriptor.is_valid_monomial(orders):
+            return self.descriptor.zero(order=self.truncation_order)
+        if any(orders[self.descriptor.num_vars :]):
+            # Native multi-index derivatives omit parameter multiplicities.
+            current: Tpsa = self
+            for index, multiplicity in enumerate(orders, start=1):
+                for _ in range(multiplicity):
+                    result = self.descriptor.zero(order=self.truncation_order)
+                    lib.mad_tpsa_deriv(current._ptr, result._ptr, index)
+                    current = result
+            return current
+
+        result = self.descriptor.zero(order=self.truncation_order)
+        monomial_arr = ffi.new('unsigned char[]', orders)
+        lib.mad_tpsa_derivm(self._ptr, result._ptr, len(orders), monomial_arr)
         return result
 
-    def poisson_bracket(self, other: Tpsa, num_pairs: Literal['all'] | int = 'all') -> Tpsa:
-        """Return the Poisson bracket with ``other`` over canonical variable pairs."""
+    @overload
+    def poisson_bracket(
+        self,
+        other: Tpsa,
+        num_pairs: Literal['all'] | int = 'all',
+        *,
+        pair_factors: Sequence[float] | None = None,
+    ) -> Tpsa: ...
+
+    @overload
+    def poisson_bracket(
+        self,
+        other: Tpsa,
+        num_pairs: Literal['all'] | int = 'all',
+        *,
+        pair_factors: Sequence[float | complex],
+    ) -> Tpsa | ComplexTpsa: ...
+
+    def poisson_bracket(
+        self,
+        other: Tpsa,
+        num_pairs: Literal['all'] | int = 'all',
+        *,
+        pair_factors: Sequence[float | complex] | None = None,
+    ) -> Tpsa | ComplexTpsa:
+        """Return the Poisson bracket over the selected variable pairs.
+
+        ``pair_factors`` gives one constant, nonzero multiplier per selected
+        pair, in descriptor order. By default all factors are one. Non-real
+        factors promote the result to ComplexTpsa. Parameters are not paired.
+        """
         self._check_compatible(other)
 
         if num_pairs == 'all':
@@ -264,22 +354,35 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
                     f'0 < 2 * num_pairs <= {self.descriptor.num_vars}',
                 )
 
+        factors = None
+        if pair_factors is not None:
+            n = (c_num_vars or self.descriptor.num_vars) // 2
+            factors = normalise_pair_factors(pair_factors, n)
+            c_num_vars = 2 * n
+            if any(isinstance(factor, complex) for factor in factors):
+                from .complex_tpsa import ComplexTpsa
+
+                return ComplexTpsa.from_tpsa(self).poisson_bracket(
+                    ComplexTpsa.from_tpsa(other), num_pairs, pair_factors=factors
+                )
+            if not factors:
+                return self.descriptor.zero()
+            if any(factor != factors[0] for factor in factors[1:]):
+                # Avoid subtraction of large prefix brackets for mixed tensors.
+                result = self.descriptor.zero()
+                for i, factor in enumerate(factors):
+                    q, p = 2 * i + 1, 2 * i + 2
+                    result += factor.real * (
+                        self.derivative(q) * other.derivative(p)
+                        - self.derivative(p) * other.derivative(q)
+                    )
+                return result
+
         result = self.descriptor.zero()
         lib.mad_tpsa_poisbra(self._ptr, other._ptr, result._ptr, c_num_vars)
+        if factors is not None and factors[0] != 1:
+            return result * factors[0].real
         return result
-
-    def __repr__(self):
-        return f'Tpsa({self.to_dict()!r})'
-
-    def format(self, style: FormatStyle = 'code') -> object:
-        """Format this series as code, LaTeX math, or a rich table.
-
-        Parameters
-        ----------
-        style
-            Output style. See :data:`madng_tpsa.formatting.FormatStyle`.
-        """
-        return self.descriptor.format_polynomial(self, style=style)
 
     # --- arithmetic (fresh result on the same descriptor; scalars mix freely) --- #
 
@@ -301,7 +404,13 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             self._check_compatible(other)
             return other
-        return self.descriptor.constant(float(other))
+        return self.descriptor.constant(as_real_scalar(other))
+
+    def to_complex(self) -> ComplexTpsa:
+        """Return an independent complex TPSA with the same active order."""
+        from .complex_tpsa import ComplexTpsa
+
+        return ComplexTpsa.from_tpsa(self)
 
     def _unary_op(self, fn: str) -> Tpsa:
         result = self.descriptor.zero()
@@ -325,15 +434,9 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
             self._raise_mad_error()
         return first, second
 
-    def _check_compatible(self, other: Tpsa) -> None:
-        """Raise if ``other`` cannot be combined with this series."""
-        if not lib.madng_tpsa_check_tpsa_compatibility(self._ptr, other._ptr):
-            message = 'Incompatible TPSA descriptors'
-            raise ValueError(message)
-
     def equals(self, other: Tpsa, tol: SupportsFloat = 0.0) -> bool:
         """Return whether this series and ``other`` have matching coefficients."""
-        if not lib.madng_tpsa_check_tpsa_compatibility(self._ptr, other._ptr):
+        if not self._compatible(other):
             return False
         return bool(lib.mad_tpsa_equ(self._ptr, other._ptr, float(tol)))
 
@@ -352,13 +455,13 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             return self._binary_op(other, 'mad_tpsa_add')
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             result = self.descriptor.zero()
             lib.mad_tpsa_axpb(1.0, self._ptr, float(other), result._ptr)
             return result
 
         if isinstance(other, SupportsComplex):
-            return self.descriptor.complex_zero() + self + complex(other)
+            return self.to_complex() + complex(other)
 
         return NotImplemented
 
@@ -374,11 +477,11 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             return self._binary_op(other, 'mad_tpsa_sub')
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             return self.__add__(-float(other))
 
         if isinstance(other, SupportsComplex):
-            return self.descriptor.complex_zero() + self - complex(other)
+            return self.to_complex() - complex(other)
 
         return NotImplemented
 
@@ -389,13 +492,13 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
     def __rsub__(self, other: SupportsComplex) -> ComplexTpsa: ...
 
     def __rsub__(self, other: SupportsFloat | SupportsComplex) -> Tpsa | ComplexTpsa:
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             result = self.descriptor.zero()
             lib.mad_tpsa_axpb(-1.0, self._ptr, float(other), result._ptr)
             return result
 
         if isinstance(other, SupportsComplex):
-            return complex(other) - (self.descriptor.complex_zero() + self)
+            return complex(other) - self.to_complex()
 
         return NotImplemented
 
@@ -409,13 +512,13 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             return self._binary_op(other, 'mad_tpsa_mul')
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             result = self.descriptor.zero()
             lib.mad_tpsa_scl(self._ptr, float(other), result._ptr)
             return result
 
         if isinstance(other, SupportsComplex):
-            return (self.descriptor.complex_zero() + self) * complex(other)
+            return self.to_complex() * complex(other)
 
         return NotImplemented
 
@@ -431,7 +534,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             return self._binary_op(other, 'mad_tpsa_div')
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             if other == 0:
                 message = 'Division by zero scalar'
                 raise ZeroDivisionError(message)
@@ -440,7 +543,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
             return result
 
         if isinstance(other, SupportsComplex):
-            return (self.descriptor.complex_zero() + self) / complex(other)
+            return self.to_complex() / complex(other)
 
         return NotImplemented
 
@@ -451,7 +554,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
     def __rtruediv__(self, other: SupportsComplex) -> ComplexTpsa: ...
 
     def __rtruediv__(self, other: SupportsFloat | SupportsComplex) -> Tpsa | ComplexTpsa:
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             if self.const_part == 0:
                 message = 'Cannot divide by a TPSA with zero constant coefficient'
                 raise ZeroDivisionError(message)
@@ -460,9 +563,12 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
             return result
 
         if isinstance(other, SupportsComplex):
-            return complex(other) / (self.descriptor.complex_zero() + self)
+            return complex(other) / self.to_complex()
 
         return NotImplemented
+
+    @overload
+    def __pow__(self, other: TpsaMap) -> Tpsa | ComplexTpsa: ...
 
     @overload
     def __pow__(self, other: Tpsa | SupportsFloat) -> Tpsa: ...
@@ -470,27 +576,39 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
     @overload
     def __pow__(self, other: SupportsComplex) -> ComplexTpsa: ...
 
-    def __pow__(self, other: Tpsa | SupportsFloat | SupportsComplex) -> Tpsa | ComplexTpsa:
+    def __pow__(
+        self, other: Tpsa | SupportsFloat | SupportsComplex | TpsaMap
+    ) -> Tpsa | ComplexTpsa:
+        from .composition import compose
+        from .map import TpsaMap
+
+        if isinstance(other, TpsaMap):
+            return compose(self, other)
         if isinstance(other, Tpsa):
-            if not lib.madng_tpsa_check_tpsa_compatibility(self._ptr, other._ptr):
-                message = 'Incompatible TPSA descriptors'
-                raise ValueError(message)
-            result = self.descriptor.zero()
-            lib.mad_tpsa_pow(self._ptr, other._ptr, result._ptr)
-            return result
+            return self._binary_op(other, 'mad_tpsa_pow')
 
         if isinstance(other, Integral):
+            exponent = int(other)
+            if exponent < 0 and self.const_part == 0:
+                message = 'Negative power requires a nonzero constant coefficient'
+                raise ZeroDivisionError(message)
             result = self.descriptor.zero()
-            lib.mad_tpsa_powi(self._ptr, int(other), result._ptr)
+            lib.mad_tpsa_powi(self._ptr, exponent, result._ptr)
             return result
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
+            exponent = float(other)
+            if exponent.is_integer() and -(2**31) <= exponent < 2**31:
+                return self ** int(exponent)
+            if self.const_part <= 0:
+                message = 'Noninteger real powers require a positive constant coefficient'
+                raise ValueError(message)
             result = self.descriptor.zero()
-            lib.mad_tpsa_pown(self._ptr, float(other), result._ptr)
+            lib.mad_tpsa_pown(self._ptr, exponent, result._ptr)
             return result
 
         if isinstance(other, SupportsComplex):
-            return (self.descriptor.complex_zero() + self) ** complex(other)
+            return self.to_complex() ** complex(other)
 
         return NotImplemented
 
@@ -501,13 +619,15 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
     def __rpow__(self, other: SupportsComplex) -> ComplexTpsa: ...
 
     def __rpow__(self, other: SupportsFloat | SupportsComplex) -> Tpsa | ComplexTpsa:
-        if isinstance(other, SupportsFloat):
-            result = self * float(np.log(float(other)))
-            lib.mad_tpsa_exp(result._ptr, result._ptr)
-            return result
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
+            base = float(other)
+            if base <= 0:
+                message = 'A real scalar base must be positive for a TPSA exponent'
+                raise ValueError(message)
+            return (self * float(np.log(base))).exp()
 
         if isinstance(other, SupportsComplex):
-            return complex(other) ** (self.descriptor.complex_zero() + self)
+            return complex(other) ** self.to_complex()
 
         return NotImplemented
 
@@ -521,16 +641,16 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         return self.abs()
 
     def __lt__(self, other: SupportsFloat) -> bool:
-        return self.const_part < float(other)
+        return self.const_part < as_real_scalar(other)
 
     def __le__(self, other: SupportsFloat) -> bool:
-        return self.const_part <= float(other)
+        return self.const_part <= as_real_scalar(other)
 
     def __gt__(self, other: SupportsFloat) -> bool:
-        return self.const_part > float(other)
+        return self.const_part > as_real_scalar(other)
 
     def __ge__(self, other: SupportsFloat) -> bool:
-        return self.const_part >= float(other)
+        return self.const_part >= as_real_scalar(other)
 
     def abs(self) -> Tpsa:
         """Return the TPSA absolute value determined by the constant coefficient."""

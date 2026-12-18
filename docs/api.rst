@@ -7,6 +7,9 @@ API reference
    descriptor
    tpsa
    complex_tpsa
+   tpsa_tensor
+   tpsa_map
+   composition
    formatting
    paths
    exceptions

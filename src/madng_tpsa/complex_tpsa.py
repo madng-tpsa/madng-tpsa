@@ -7,25 +7,39 @@ TPSA API where operations are defined for complex series.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, SupportsComplex, SupportsFloat
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+    from typing import Any, Literal
+
+    from ._typing import DerivativeDirection, DerivativeSpec
+    from .descriptor import Descriptor
+    from .map import TpsaMap
+
 import operator
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, Literal, SupportsComplex, SupportsFloat
 
 import numpy as np
 
 from . import _cffi
 from ._cffi import ffi, lib
+from ._poisson import normalise_pair_factors
 from ._tpsa_base import _TpsaBase
+from .descriptor import _NativeDescriptor
 from .tpsa import Tpsa
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from .descriptor import Descriptor
 
 
 class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
-    """A complex truncated power series on a :class:`Descriptor`."""
+    """A complex truncated power series on a :class:`Descriptor`.
+
+    Scalar TPSAs are mutable and own their native coefficient allocation.
+    Assignment to another Python name or insertion into a tensor does not
+    copy that allocation. ``const_part``, ``set()``, ``update()`` and
+    ``clear()`` modify the scalar itself and are visible through all aliases.
+    Use ``copy()``, ``copy.copy()`` or ``copy.deepcopy()`` for an independent
+    scalar with the same descriptor.
+    """
 
     __slots__ = ('_descriptor', '_ptr', '__weakref__')
 
@@ -33,87 +47,115 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         np.conjugate: operator.methodcaller('conjugate'),
     }
 
-    def __init__(self, descriptor: Descriptor, order: int | None = None) -> None:
+    def __init__(
+        self,
+        descriptor: Descriptor,
+        truncation_order: int | None = None,
+    ) -> None:
         """Create a zero complex series on ``descriptor``."""
-        if order is None:
-            order = lib.mad_tpsa_dflt
-
+        if truncation_order is None:
+            truncation_order = lib.mad_tpsa_dflt
+        else:
+            truncation_order = self._validate_degree(truncation_order, descriptor.order)
         self._descriptor = descriptor
-        self._ptr = lib.mad_ctpsa_newd(descriptor.ptr, order)
+        self._ptr = lib.mad_ctpsa_newd(descriptor.ptr, truncation_order)
         descriptor._complex_tpsas[int(ffi.cast('uintptr_t', self._ptr))] = self
 
     @classmethod
     def from_ptr(
-        cls, ptr: Any, descriptor: Descriptor | None = None, *, owns: bool = False
+        cls, ptr: Any, descriptor: Descriptor | None = None, *, become_owner: bool = False
     ) -> ComplexTpsa:
-        """Return the interned ``ComplexTpsa`` for a raw C pointer.
+        """Retrieve an existing TPSA or adopt an unwrapped native allocation.
 
-        If a live ``ComplexTpsa`` already wraps ``ptr`` it is returned directly,
-        so that at most one Python object exists per C allocation, preventing a
-        use-after-free if two owners existed for the same pointer.
+        An existing wrapper is returned regardless of the number of labelled
+        descriptors sharing its native descriptor.
+
+        For an unknown pointer, become_owner=True transfers ownership on success.
+        An explicit labelled descriptor is required in that case.
 
         Parameters
         ----------
         ptr:
             Raw CFFI complex TPSA pointer.
         descriptor:
-            Descriptor that owns this TPSA. When omitted it is inferred from
-            the pointer via ``mad_ctpsa_desc``. Required if ``owns`` is False.
-        owns:
+            Labelled descriptor of this TPSA. Required for adoption of an
+            unknown pointer; optional when retrieving an existing wrapper.
+        become_owner:
             Set it to ``True`` only when ``ptr`` points to a freshly allocated
             C object that has no Python wrapper yet, i.e. the call site created
             the allocation and is handing ownership. The default ``False``
             treats an unknown pointer as a bug and will raise.
         """
+        if ptr == ffi.NULL:
+            err_mess = 'Cannot wrap a null TPSA pointer'
+            raise ValueError(err_mess)
         key = int(ffi.cast('uintptr_t', ptr))
+        native_desc_ptr = lib.mad_ctpsa_desc(ptr)
+        native_desc = _NativeDescriptor.lookup(native_desc_ptr)
+        existing = None if native_desc is None else native_desc.complex_tpsas.get(key)
 
-        if descriptor is not None:
-            existing = descriptor._complex_tpsas.get(key)
-            if existing is not None:
-                return existing
-            if not owns:
-                message = (
-                    'No live ComplexTpsa found for the given pointer. '
-                    'Pass owns=True to wrap a freshly allocated pointer.'
-                )
-                raise ValueError(message)
-        elif not owns:
-            message = 'A descriptor must be provided if owns is False.'
-            raise ValueError(message)
-        else:
-            from .descriptor import Descriptor
+        if existing is not None:
+            if descriptor is not None and existing.descriptor is not descriptor:
+                err_mess = 'TPSA is already wrapped with a different labelled descriptor'
+                raise ValueError(err_mess)
+            return existing
 
-            descriptor = Descriptor.from_ptr(lib.mad_ctpsa_desc(ptr))
-            existing = descriptor._complex_tpsas.get(key)
-            if existing is not None:
-                return existing
+        if not become_owner:
+            err_mess = (
+                'No live TPSA wrapper exists for this pointer. '
+                'Use become_owner=True to adopt a newly allocated TPSA.'
+            )
+            raise ValueError(err_mess)
 
-        t = cls.__new__(cls)
-        t._descriptor = descriptor
-        t._ptr = ptr
-        descriptor._complex_tpsas[key] = t
-        return t
+        # From here onwards, the native allocation has no Python owner.
+        if descriptor is None:
+            err_mess = 'An explicit descriptor is required to adopt a newly allocated TPSA'
+            raise ValueError(err_mess)
+        if descriptor.ptr != native_desc_ptr:
+            err_mess = 'Supplied descriptor does not match the native TPSA'
+            raise ValueError(err_mess)
+
+        result = cls.__new__(cls)
+        result._descriptor = descriptor
+        result._ptr = ptr
+        descriptor._owner.complex_tpsas[key] = result
+        return result
 
     @classmethod
     def from_tpsa(cls, real: Tpsa, imag: Tpsa | None = None) -> ComplexTpsa:
         """Promote real and optional imaginary TPSAs to a complex TPSA."""
-        if imag is None:
-            imag = real.descriptor.zero(order=real.order)
-        else:
+        if not isinstance(real, Tpsa) or (imag is not None and not isinstance(imag, Tpsa)):
+            message = 'Real and imaginary parts must be real TPSAs'
+            raise TypeError(message)
+        if imag is not None:
             real._check_compatible(imag)
-
-        result = cls(real.descriptor, order=real.order)
-        lib.mad_ctpsa_cplx(real.ptr, imag.ptr, result.ptr)
+        result_order = (
+            real.truncation_order
+            if imag is None
+            else max(real.truncation_order, imag.truncation_order)
+        )
+        result = cls(real.descriptor, truncation_order=result_order)
+        # MAD-NG accepts NULL for an absent imaginary part.
+        lib.mad_ctpsa_cplx(real.ptr, ffi.NULL if imag is None else imag.ptr, result.ptr)
         return result
 
     def __del__(self) -> None:
-        if getattr(self, '_ptr', None) is not None and getattr(_cffi, 'lib', None) is not None:
-            _cffi.lib.mad_ctpsa_del(self._ptr)
+        # The underlying object, or the library might have already been released,
+        # if not release the handle now.
+        ptr = getattr(self, '_ptr', None)
+        if ptr is not None:
             self._ptr = None
+            native_lib = getattr(_cffi, 'lib', None)
+            if native_lib is not None:
+                native_lib.mad_ctpsa_del(ptr)
 
     @property
     def ptr(self) -> Any:
-        """Low-level CTPSA pointer for consumers marshalling across an ABI."""
+        """Borrow the native TPSA pointer; keep this scalar alive while using it.
+
+        Do not free it or adopt it into another owning wrapper. Native writes
+        mutate this scalar and all aliases, including tensor components.
+        """
         return self._ptr
 
     @property
@@ -122,13 +164,13 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         return self._descriptor
 
     @property
-    def order(self) -> int:
+    def truncation_order(self) -> int:
         """Maximum order stored by this series."""
         highest_non_zero_order = False
         return lib.mad_ctpsa_ord(self._ptr, highest_non_zero_order)
 
     @property
-    def max_nonzero_order(self) -> int:
+    def degree(self) -> int:
         """Highest order currently containing a non-zero coefficient."""
         highest_non_zero_order = True
         return lib.mad_ctpsa_ord(self._ptr, highest_non_zero_order)
@@ -137,6 +179,11 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
     def const_part(self) -> complex:
         """Constant coefficient of the series."""
         return self._geti(0)
+
+    @const_part.setter
+    def const_part(self, value: SupportsFloat | SupportsComplex) -> None:
+        """Mutate this scalar's constant coefficient, including all its aliases."""
+        self._seti(0, complex(value))
 
     def _geti(self, index: int) -> complex:
         value = ffi.new('double _Complex*')
@@ -151,10 +198,6 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         value = ffi.new('double _Complex*')
         lib.mad_ctpsa_getm_r(self._ptr, len(monomial_orders), monomial_arr, value)
         return complex(value[0])
-
-    def set_const_part(self, value: SupportsFloat | SupportsComplex) -> None:
-        """Set the constant coefficient."""
-        self._seti(0, complex(value))
 
     def _seti(self, index: int, value: complex) -> None:
         lib.mad_ctpsa_seti_r(self._ptr, index, 0.0, 0.0, value.real, value.imag)
@@ -191,6 +234,35 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
                 coefficients[tuple(monomial_arr)] = value
         return coefficients
 
+    def homogeneous(self, degree: int, *, wrt: str | tuple[str, ...] = 'all') -> ComplexTpsa:
+        """Select combined ('all'), phase-space ('vars'), or parameter degree.
+
+        A tuple of argument names selects their summed degree.
+
+        Grouped selection retains the original total allocation order because
+        the selected terms can have a higher combined degree.
+        """
+        if wrt != 'all':
+            return self._homogeneous_grouped(degree, wrt)
+        degree = self._validate_degree(degree, self.truncation_order)
+        result = self.descriptor.complex_zero(order=degree)
+        lib.mad_ctpsa_getord(self._ptr, result._ptr, degree)
+        return result
+
+    def truncate(self, degree: int) -> ComplexTpsa:
+        """Return the ComplexTpsa truncated through `degree`."""
+        degree = self._validate_degree(degree, self.truncation_order)
+        result = self.descriptor.complex_zero(order=degree)
+        lib.mad_ctpsa_cutord(self._ptr, result._ptr, degree + 1)
+        return result
+
+    def clear_order(self, degree: int) -> ComplexTpsa:
+        """Return a copy with homogeneous degree `degree` removed."""
+        degree = self._validate_degree(degree, self.truncation_order)
+        result = self.copy()
+        lib.mad_ctpsa_clrord(result._ptr, degree)
+        return result
+
     def is_zero(self) -> bool:
         """Return whether this series has no non-zero coefficients."""
         return bool(lib.mad_ctpsa_isnul(self._ptr))
@@ -205,24 +277,15 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
 
     def grad(self) -> list[complex]:
         """First-order coefficients for the descriptor variables."""
-        return [
-            self.get([int(index == variable) for index in range(self.descriptor.num_vars)])
-            for variable in range(self.descriptor.num_vars)
-        ]
+        return self.linear_coefficients.tolist()
 
     def param_grad(self) -> list[complex]:
         """First-order coefficients for the descriptor parameters."""
-        length = self.descriptor.monomial_length
-        return [
-            self.get(
-                [int(index == self.descriptor.num_vars + parameter) for index in range(length)]
-            )
-            for parameter in range(self.descriptor.num_params)
-        ]
+        return self.linear_param_coefficients.tolist()
 
     def copy(self) -> ComplexTpsa:
         """Return an independent copy of this series."""
-        result = self.descriptor.complex_zero()
+        result = self.descriptor.complex_zero(order=self.truncation_order)
         lib.mad_ctpsa_copy(self._ptr, result._ptr)
         return result
 
@@ -238,42 +301,65 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         lib.mad_ctpsa_imag(self._ptr, result._ptr)
         return result
 
-    def integrate(self, variable: int | str | Tpsa) -> ComplexTpsa:
-        """Return the formal integral with respect to ``variable``.
+    def integrate(self, wrt: DerivativeDirection) -> ComplexTpsa:
+        """Return the formal integral with respect to ``wrt``.
 
         Parameters
         ----------
-        variable
+        wrt
             May be a label, a 1-based variable/parameter index, or a TPSA identity
             variable with exactly one first-order monomial of coefficient 1. See
             :meth:`_resolve_single_monomial` for accepted inputs.
         """
-        result = self.descriptor.complex_zero()
-        lib.mad_ctpsa_integ(self._ptr, result._ptr, self._integration_index(variable))
+        result = self.descriptor.complex_zero(order=self.truncation_order)
+        lib.mad_ctpsa_integ(self._ptr, result._ptr, self._integration_index(wrt))
         return result
 
-    def derivative(self, variable: int | str | tuple[int, ...] | Tpsa) -> ComplexTpsa:
-        """Return a partial derivative with respect to ``variable``.
+    def derivative(self, *wrt: DerivativeSpec, orders: Sequence[int] | None = None) -> ComplexTpsa:
+        """Differentiate along one or more directions, optionally with multiplicities.
 
-        Parameters
-        ----------
-        variable
-            May be a label, a 1-based variable/parameter index, a monomial tuple,
-            or a TPSA with exactly one non-constant coefficient equal to one. See
-            :meth:`_resolve_single_monomial` for accepted inputs.
+        Examples: ``f.derivative(('k', 2), 'q')`` or
+        ``f.derivative(orders=(1, 0, 2))``. Direction indices are 1-based.
         """
-        result = self.descriptor.complex_zero()
-        monomial = self._resolve_single_monomial(variable)
-        monomial_arr = ffi.new('unsigned char[]', monomial)
-        lib.mad_ctpsa_derivm(self._ptr, result._ptr, len(monomial), monomial_arr)
+        from ._derivatives import resolve_derivative_orders
+
+        return self._derivative_from_orders(
+            resolve_derivative_orders(self.descriptor, *wrt, orders=orders)
+        )
+
+    def _derivative_from_orders(self, orders: tuple[int, ...]) -> ComplexTpsa:
+        """Differentiate using an already validated exponent vector."""
+        if sum(orders) > self.truncation_order or not self.descriptor.is_valid_monomial(orders):
+            return self.descriptor.complex_zero(order=self.truncation_order)
+        if any(orders[self.descriptor.num_vars :]):
+            # Native multi-index derivatives omit parameter multiplicities.
+            current: ComplexTpsa = self
+            for index, multiplicity in enumerate(orders, start=1):
+                for _ in range(multiplicity):
+                    result = self.descriptor.complex_zero(order=self.truncation_order)
+                    lib.mad_ctpsa_deriv(current._ptr, result._ptr, index)
+                    current = result
+            return current
+
+        result = self.descriptor.complex_zero(order=self.truncation_order)
+        monomial_arr = ffi.new('unsigned char[]', orders)
+        lib.mad_ctpsa_derivm(self._ptr, result._ptr, len(orders), monomial_arr)
         return result
 
     def poisson_bracket(
         self,
         other: ComplexTpsa,
         num_pairs: Literal['all'] | int = 'all',
+        *,
+        pair_factors: Sequence[float | complex] | None = None,
     ) -> ComplexTpsa:
-        """Return the Poisson bracket with ``other`` over canonical variable pairs."""
+        """Return the Poisson bracket over the selected variable pairs.
+
+        ``pair_factors`` gives one constant, nonzero multiplier per selected
+        pair, in descriptor order. By default all factors are one. For the
+        unnormalised MAD-NG phasors (q+ip, q-ip), use -2j for each phasor pair.
+        Parameters are not paired.
+        """
         self._check_compatible(other)
         if num_pairs == 'all':
             c_num_vars = 0
@@ -287,19 +373,38 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         else:
             message = "Parameter num_pairs must be 'all' or an integer"
             raise ValueError(message)
+
+        factors = None
+        if pair_factors is not None:
+            n = (c_num_vars or self.descriptor.num_vars) // 2
+            factors = normalise_pair_factors(pair_factors, n)
+            c_num_vars = 2 * n
+            if not factors:
+                return self.descriptor.complex_zero()
+            if any(factor != factors[0] for factor in factors[1:]):
+                result = self.descriptor.complex_zero()
+                for i, factor in enumerate(factors):
+                    q, p = 2 * i + 1, 2 * i + 2
+                    result += factor * (
+                        self.derivative(q) * other.derivative(p)
+                        - self.derivative(p) * other.derivative(q)
+                    )
+                return result
+
         result = self.descriptor.complex_zero()
         lib.mad_ctpsa_poisbra(self._ptr, other._ptr, result._ptr, c_num_vars)
+        if factors is not None and factors[0] != 1:
+            return result * factors[0]
         return result
-
-    def __repr__(self) -> str:
-        return f'ComplexTpsa({self.to_dict()!r})'
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, ComplexTpsa) and self.equals(other)
 
-    def equals(self, other: ComplexTpsa, tol: float = 0.0) -> bool:
+    def equals(self, other: ComplexTpsa, tol: SupportsFloat = 0.0) -> bool:
         """Return whether this and ``other`` have matching coefficients."""
-        return bool(self._compatible(other) and lib.mad_ctpsa_equ(self._ptr, other._ptr, tol))
+        if not self._compatible(other):
+            return False
+        return bool(lib.mad_ctpsa_equ(self._ptr, other._ptr, float(tol)))
 
     def _binary_op(self, other: ComplexTpsa | Tpsa, function_name: str) -> ComplexTpsa:
         self._check_compatible(other)
@@ -408,7 +513,16 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
 
         return NotImplemented
 
-    def __pow__(self, other: ComplexTpsa | Tpsa | SupportsFloat | SupportsComplex) -> ComplexTpsa:
+    def __pow__(
+        self, other: ComplexTpsa | Tpsa | SupportsFloat | SupportsComplex | TpsaMap
+    ) -> ComplexTpsa:
+        from .composition import compose
+        from .map import TpsaMap
+
+        if isinstance(other, TpsaMap):
+            result = compose(self, other)
+            assert isinstance(result, ComplexTpsa)
+            return result
         if isinstance(other, ComplexTpsa):
             return self._binary_op(other, 'mad_ctpsa_pow')
 
@@ -416,12 +530,25 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
             return self._binary_op(other, 'mad_ctpsa_powt')
 
         if isinstance(other, Integral):
+            exponent = int(other)
+            if exponent < 0 and self.const_part == 0:
+                message = 'Negative power requires a nonzero constant coefficient'
+                raise ZeroDivisionError(message)
             result = self.descriptor.complex_zero()
-            lib.mad_ctpsa_powi(self._ptr, int(other), result._ptr)
+            lib.mad_ctpsa_powi(self._ptr, exponent, result._ptr)
             return result
 
         if isinstance(other, (SupportsFloat, SupportsComplex)):
             value = complex(other)
+            if (
+                value.imag == 0
+                and float(value.real).is_integer()
+                and -(2**31) <= value.real < 2**31
+            ):
+                return self ** int(value.real)
+            if self.const_part == 0:
+                message = 'Noninteger complex powers require a nonzero constant coefficient'
+                raise ValueError(message)
             result = self.descriptor.complex_zero()
             lib.mad_ctpsa_pown_r(self._ptr, value.real, value.imag, result._ptr)
             return result
@@ -436,7 +563,11 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
             return result
 
         if isinstance(other, (SupportsFloat, SupportsComplex)):
-            return (self * np.log(complex(other))).exp()
+            base = complex(other)
+            if base == 0:
+                message = 'A complex scalar base must be nonzero for a TPSA exponent'
+                raise ValueError(message)
+            return (self * np.log(base)).exp()
 
         return NotImplemented
 
@@ -564,11 +695,3 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         status = lib.madng_tpsa_protected_binary_call(function, left._ptr, right._ptr, result._ptr)
         if status:
             self._raise_mad_error()
-
-    def _compatible(self, other: ComplexTpsa | Tpsa) -> bool:
-        return bool(lib.madng_tpsa_check_tpsa_compatibility(self._ptr, other._ptr))
-
-    def _check_compatible(self, other: ComplexTpsa | Tpsa) -> None:
-        if not self._compatible(other):
-            message = 'Incompatible TPSA descriptors'
-            raise ValueError(message)
