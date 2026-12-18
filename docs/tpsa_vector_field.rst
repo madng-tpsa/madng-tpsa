@@ -59,7 +59,7 @@ The scalar Hamiltonian is not multiplied by an additional overall factor.
 
 .. code-block:: python
 
-   from madng_tpsa import Descriptor, TpsaMap, TpsaVectorField
+   from madng_tpsa import Descriptor, TpsaVectorField, lie_exp, lie_log_generator
 
    d = Descriptor(var_names=('hp', 'hm'), order=5)
    hp, hm = d.vars()
@@ -68,8 +68,8 @@ The scalar Hamiltonian is not multiplied by an additional overall factor.
    assert hp.poisson_bracket(hm, pair_factors=factors).const_part == -2j
    field = TpsaVectorField.from_generator(f, pair_factors=factors)
    assert field.to_generator(pair_factors=factors).is_close(f)
-   m = TpsaMap(d).exp_poisson(f, pair_factors=factors)
-   assert m.log_poisson(pair_factors=factors).is_close(f)
+   m = lie_exp(f, pair_factors=factors)
+   assert lie_log_generator(m, pair_factors=factors).is_close(f)
 
 The native sign is ``F = -P grad(f)`` (equivalently ``F_i = {f, z_i}``).
 The Lie gradient and vector-field Lie bracket are coordinate operations and

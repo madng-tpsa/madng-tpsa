@@ -14,6 +14,8 @@ from madng_tpsa import (
     compose,
     hamiltonian_flow,
     lie_exp,
+    lie_log_field,
+    lie_log_generator,
 )
 
 
@@ -120,7 +122,7 @@ def test_lie_exponential_is_a_map_and_composes():
     m = TpsaMap([q + p, p])
     assert isinstance(flow, TpsaMap)
     assert compose(flow, reverse).is_close(TpsaMap(d))
-    assert compose(m, flow).is_close(m.exp_poisson(f))
+    assert compose(m, flow).is_close(lie_exp(f, m))
     assert (reverse**m**flow).is_close(compose(reverse, m, flow))
 
 
@@ -182,6 +184,11 @@ def test_map_subclass_composition_hook():
     assert type(compose(m, TpsaMap(d))) is TpsaMap
     assert type(compose(TpsaMap(d), m)) is TpsaMap
     assert type(m.composition_power(2)) is TpsaMap
+    q, p = d.vars()
+    assert type(lie_exp(q**2 / 2, m)) is TpsaMap
+    assert type(lie_exp(TpsaVectorField([p, d.zero()]), m)) is TpsaMap
+    assert type(hamiltonian_flow(q**2 / 2, 1, m)) is TpsaMap
+    assert type(lie_log_field(m)) is TpsaVectorField
 
 
 def test_lie_exp_and_hamiltonian_flow_sign_and_optional_map():
@@ -192,8 +199,8 @@ def test_lie_exp_and_hamiltonian_flow_sign_and_optional_map():
     field = TpsaVectorField.from_generator(f)
     assert lie_exp(f).is_close(TpsaMap([q - p, p]))
     assert lie_exp(field).is_close(lie_exp(f))
-    assert lie_exp(f, m).is_close(m.exp_poisson(f))
-    assert lie_exp(field, m).is_close(m.exp_fgrad(field))
+    assert lie_exp(f, m).is_close(lie_exp(field, m))
+    assert lie_exp(f, m).is_close(TpsaMap([q, q]))
     assert lie_exp(f, m).is_close(compose(m, lie_exp(f)))
     assert hamiltonian_flow(f, 2).is_close(TpsaMap([q + 2 * p, p]))
     assert hamiltonian_flow(f, -2).is_close(TpsaMap([q - 2 * p, p]))
@@ -212,6 +219,25 @@ def test_lie_exp_and_hamiltonian_flow_sign_and_optional_map():
         hamiltonian_flow(field)  # type: ignore
     with pytest.raises(ValueError, match='finite'):
         hamiltonian_flow(f, np.inf)
+
+
+def test_lie_logarithms_are_external_and_recover_infinitesimal_generators():
+    d = Descriptor(('q', 'p'), order=5)
+    q, _ = d.vars()
+    f = q**3 / 30
+    field = TpsaVectorField.from_generator(f)
+    mapping = lie_exp(f)
+    assert lie_log_generator(mapping).is_close(f)
+    assert lie_log_field(mapping).is_close(field)
+    assert lie_exp(lie_log_generator(mapping)).is_close(mapping)
+    assert lie_exp(lie_log_field(mapping)).is_close(mapping)
+    for name in ('exp_poisson', 'exp_fgrad', 'log_poisson', 'log_fgrad'):
+        assert not hasattr(mapping, name)
+    for bad in (q, field, None):
+        with pytest.raises(TypeError, match='TpsaMap'):
+            lie_log_field(cast('Any', bad))
+        with pytest.raises(TypeError, match='TpsaMap'):
+            lie_log_generator(cast('Any', bad))
 
 
 def test_full_order_preserves_generated_intermediate_terms():

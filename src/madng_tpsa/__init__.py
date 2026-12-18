@@ -17,7 +17,7 @@ expansion point.
 from ._cffi import CDEF, ffi, lib
 from ._version import __version__
 from .complex_tpsa import ComplexTpsa
-from .composition import compose, hamiltonian_flow, lie_exp
+from .composition import compose, hamiltonian_flow, lie_exp, lie_log_field, lie_log_generator
 from .descriptor import Descriptor
 from .errors import TpsaError
 from .formatting import format_polynomial
@@ -39,6 +39,8 @@ __all__ = [
     'TpsaMap',
     'compose',
     'lie_exp',
+    'lie_log_field',
+    'lie_log_generator',
     'hamiltonian_flow',
     'core_library',
     'ffi',

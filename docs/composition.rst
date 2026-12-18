@@ -82,6 +82,35 @@ scalar Lie operator :math:`:f: = \{f,\cdot\}` corresponds to
 For example, ``hamiltonian_flow(p**2 / 2, 2)`` sends q to q + 2p.
 The time must be a finite real scalar; the Hamiltonian is autonomous.
 
+Lie logarithms
+--------------
+
+Use the external functions ``lie_log_field(M)`` and
+``lie_log_generator(M)`` to recover an infinitesimal generator from a
+coordinate map. The field logarithm is more general: it can represent
+non-Hamiltonian transformations. The scalar logarithm additionally requires
+Hamiltonian integrability with respect to the chosen Poisson tensor.
+
+.. code-block:: python
+
+   from madng_tpsa import lie_log_field, lie_log_generator
+
+   f = q**3 / 30
+   M = lie_exp(f)
+   F = lie_log_field(M)
+   recovered = lie_log_generator(M)
+   assert lie_exp(F).is_close(M)
+   assert lie_exp(recovered).is_close(M)
+
+The native logarithm is iterative and is best suited to maps near the
+identity. By default both functions validate reconstruction at the retained
+TPSA order. The optional ``initial_guess`` is a vector field. Validation does
+not establish global existence or uniqueness of a logarithm. Scalar generators
+are recovered only up to a phase-space-independent integration constant.
+Use the same ``pair_factors`` as for ``lie_exp``; ``extend_order=True`` permits
+an extra Hamiltonian order when required to represent the logarithmic field.
+See :doc:`tpsa_map` for convergence and validation details.
+
 API reference
 -------------
 
@@ -90,3 +119,7 @@ API reference
 .. autofunction:: madng_tpsa.composition.lie_exp
 
 .. autofunction:: madng_tpsa.composition.hamiltonian_flow
+
+.. autofunction:: madng_tpsa.composition.lie_log_field
+
+.. autofunction:: madng_tpsa.composition.lie_log_generator

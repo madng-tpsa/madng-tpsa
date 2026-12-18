@@ -7,7 +7,16 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from madng_tpsa import ComplexTpsa, Descriptor, TpsaMap, TpsaVectorField
+import madng_tpsa.composition as composition_module
+from madng_tpsa import (
+    ComplexTpsa,
+    Descriptor,
+    TpsaMap,
+    TpsaVectorField,
+    lie_exp,
+    lie_log_field,
+    lie_log_generator,
+)
 
 
 def _assert_maps_close(actual: TpsaMap, expected: TpsaMap, tol: float = 1e-9) -> None:
@@ -31,17 +40,17 @@ def _shear() -> TpsaMap:
 
 def test_logarithm_of_identity_is_zero_field() -> None:
     d = Descriptor(var_names=('log_ident_q', 'log_ident_p'), order=5)
-    field = TpsaMap(d).log_fgrad()
+    field = lie_log_field(TpsaMap(d))
     assert all(tpsa.is_zero() for tpsa in field.flat)
 
 
 def test_logarithm_of_polynomial_kick_reconstructs_both_components() -> None:
     mapping = _shear()
-    field = mapping.log_fgrad()
-    recovered = TpsaMap(mapping.descriptor).exp_fgrad(field)
+    field = lie_log_field(mapping)
+    recovered = lie_exp(field)
     _assert_maps_close(recovered, mapping)
-    # A scalar generator is an *additional* condition, not a requirement of log_fgrad.
-    generator = mapping.log_poisson()
+    # A scalar generator is an *additional* condition, not a requirement of lie_log_field.
+    generator = lie_log_generator(mapping)
     assert generator.descriptor is mapping.descriptor
 
 
@@ -50,21 +59,23 @@ def test_logarithm_of_non_hamiltonian_map_is_allowed() -> None:
     q, _ = d.vars()
     # div(F) != 0, so this field cannot be Hamiltonian for canonical (q,p).
     field = TpsaVectorField([0.012 * q**2, d.zero()])
-    mapping = TpsaMap(d).exp_fgrad(field)
-    logarithm = mapping.log_fgrad()
-    _assert_maps_close(TpsaMap(d).exp_fgrad(logarithm), mapping, tol=1e-8)
+    mapping = lie_exp(field)
+    logarithm = lie_log_field(mapping)
+    _assert_maps_close(lie_exp(logarithm), mapping, tol=1e-8)
     with pytest.raises(ValueError, match='Hamiltonian|representable|integrab'):
         logarithm.to_generator()
+    with pytest.raises(ValueError, match='Hamiltonian|representable|integrab'):
+        lie_log_generator(mapping)
 
 
 def test_logarithm_of_complex_kick_and_complex_result() -> None:
     d = Descriptor(var_names=('log_cq', 'log_cp'), order=5)
     q, p = d.vars()
     mapping = TpsaMap([q, p + (0.01 + 0.005j) * q**2])
-    logarithm = mapping.log_fgrad()
+    logarithm = lie_log_field(mapping)
     assert logarithm.is_complex
     assert all(isinstance(t, ComplexTpsa) for t in logarithm.flat)
-    _assert_maps_close(TpsaMap(d).exp_fgrad(logarithm), mapping, tol=1e-8)
+    _assert_maps_close(lie_exp(logarithm), mapping, tol=1e-8)
 
 
 def test_parameter_dependent_lie_logarithm() -> None:
@@ -72,10 +83,10 @@ def test_parameter_dependent_lie_logarithm() -> None:
     q, p = d.vars()
     k = d.param('log_k')
     mapping = TpsaMap([q, p - 0.02 * k * q**2])
-    logarithm = mapping.log_fgrad()
-    _assert_maps_close(TpsaMap(d).exp_fgrad(logarithm), mapping, tol=1e-8)
+    logarithm = lie_log_field(mapping)
+    _assert_maps_close(lie_exp(logarithm), mapping, tol=1e-8)
     np.testing.assert_allclose(
-        TpsaMap(d).exp_fgrad(logarithm).evaluate((0.1, 0.2), param_values=(0.5,)),
+        lie_exp(logarithm).evaluate((0.1, 0.2), param_values=(0.5,)),
         mapping.evaluate((0.1, 0.2), param_values=(0.5,)),
         atol=1e-9,
     )
@@ -84,9 +95,9 @@ def test_parameter_dependent_lie_logarithm() -> None:
 def test_explicit_initial_guess_and_wrong_type() -> None:
     mapping = _shear()
     zero = TpsaVectorField([mapping.descriptor.zero(), mapping.descriptor.zero()])
-    _assert_maps_close(TpsaMap(mapping.descriptor).exp_fgrad(mapping.log_fgrad(zero)), mapping)
+    _assert_maps_close(lie_exp(lie_log_field(mapping, zero)), mapping)
     with pytest.raises(TypeError, match='initial_guess'):
-        mapping.log_fgrad(cast('Any', 42))
+        lie_log_field(mapping, cast('Any', 42))
 
 
 def test_validation_rejects_deliberately_corrupted_exponential(
@@ -97,22 +108,22 @@ def test_validation_rejects_deliberately_corrupted_exponential(
     # Controlled difficult case: simulate an inaccurate native logarithm by
     # corrupting the re-exponentiation. This deterministically tests detection,
     # without depending on undocumented native iteration/convergence heuristics.
-    def inaccurate_exp(self: TpsaMap, _generator: Any) -> TpsaMap:
-        return TpsaMap(self.descriptor)
+    def inaccurate_exp(generator: TpsaVectorField) -> TpsaMap:
+        return TpsaMap(generator.descriptor)
 
-    monkeypatch.setattr(TpsaMap, 'exp_fgrad', inaccurate_exp)
+    monkeypatch.setattr(composition_module, 'lie_exp', inaccurate_exp)
     with pytest.raises(ValueError, match='logarithm|reconstruct'):
-        mapping.log_fgrad(validate=True)
-    unchecked = mapping.log_fgrad(validate=False)
+        lie_log_field(mapping, validate=True)
+    unchecked = lie_log_field(mapping, validate=False)
     assert isinstance(unchecked, TpsaVectorField)
 
 
 @pytest.mark.parametrize('bad', [-1.0, float('nan'), float('inf')])
 def test_invalid_validation_tolerance_rejected(bad: float) -> None:
     with pytest.raises(ValueError, match='tolerance|finite|non-negative'):
-        _shear().log_fgrad(atol=bad)
+        lie_log_field(_shear(), atol=bad)
     with pytest.raises(ValueError, match='tolerance|finite|non-negative'):
-        _shear().log_fgrad(rtol=bad)
+        lie_log_field(_shear(), rtol=bad)
 
 
 def test_challenging_nonlinear_input_either_reconstructs_or_fails_clearly() -> None:
@@ -122,8 +133,8 @@ def test_challenging_nonlinear_input_either_reconstructs_or_fails_clearly() -> N
     # native logarithm. A successful return must still reconstruct the map.
     mapping = TpsaMap([1.3 * q + 0.08 * q**2, p])
     try:
-        field = mapping.log_fgrad(validate=True, atol=1e-8, rtol=1e-8)
+        field = lie_log_field(mapping, validate=True, atol=1e-8, rtol=1e-8)
     except ValueError as exc:
         assert 'did not reconstruct' in str(exc)
     else:
-        _assert_maps_close(TpsaMap(d).exp_fgrad(field), mapping, tol=1e-8)
+        _assert_maps_close(lie_exp(field), mapping, tol=1e-8)

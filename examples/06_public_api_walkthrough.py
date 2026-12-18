@@ -14,6 +14,8 @@ from madng_tpsa import (
     TpsaVectorField,
     compose,
     lie_exp,
+    lie_log_field,
+    lie_log_generator,
 )
 
 d = Descriptor(var_names=('q', 'p'), param_names=('k',), order=5, param_order=2)
@@ -265,7 +267,7 @@ np.testing.assert_allclose(
 )
 print('Generator round-trip:', recovered)
 print('Vector-field Lie bracket:', field.lie_bracket(field))
-print('Logarithmic field and scalar:', lie_map.log_fgrad(), lie_map.log_poisson())
+print('Logarithmic field and scalar:', lie_log_field(lie_map), lie_log_generator(lie_map))
 invertible = TpsaMap([q + p**2, p])
 invertible.const_part = 0
 print('Formal inverse:', invertible.inverse())

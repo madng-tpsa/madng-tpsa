@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from madng_tpsa import Descriptor, TpsaMap, TpsaTensor, lie_exp
+from madng_tpsa import Descriptor, TpsaMap, TpsaTensor, lie_exp, lie_log_generator
 
 
 def test_affine_matrix_factory():
@@ -79,7 +79,7 @@ def test_log_poisson_extended_order():
     d = Descriptor(('x', 'px'), 4)
     x, px = d.vars()
     m = TpsaMap([x, px + x**4])
-    f = m.log_poisson(extend_order=True)
+    f = lie_log_generator(m, extend_order=True)
     assert f.descriptor.order >= 5
     reconstructed = lie_exp(f).change_descriptor(d, truncate=True)
     assert reconstructed.is_close(m)

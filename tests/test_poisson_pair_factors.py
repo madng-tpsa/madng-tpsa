@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from madng_tpsa import ComplexTpsa, Descriptor, Tpsa, TpsaMap, TpsaVectorField
+from madng_tpsa import (
+    ComplexTpsa,
+    Descriptor,
+    Tpsa,
+    TpsaMap,
+    TpsaVectorField,
+    lie_exp,
+    lie_log_generator,
+)
 
 
 @pytest.mark.parametrize('complex_input', [False, True])
@@ -65,12 +73,12 @@ def test_madng_phasor_sign_and_lie_roundtrip() -> None:
     assert field.flat[1].is_close(-expected)
     assert field.to_generator(pair_factors=factors).is_close(f)
     identity = TpsaMap(d)
-    mapping = identity.exp_poisson(f, pair_factors=factors)
+    mapping = lie_exp(f, identity, pair_factors=factors)
     assert mapping.is_complex
-    assert mapping.is_close(identity.exp_fgrad(field))
+    assert mapping.is_close(lie_exp(field, identity))
     assert mapping.flat[0].is_close(hp + expected)
     assert mapping.flat[1].is_close(hm - expected)
-    assert mapping.log_poisson(pair_factors=factors).is_close(f, atol=1e-9)
+    assert lie_log_generator(mapping, pair_factors=factors).is_close(f, atol=1e-9)
 
 
 def test_mixed_field_generator_and_validation() -> None:

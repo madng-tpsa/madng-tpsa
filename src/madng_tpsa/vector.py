@@ -692,7 +692,7 @@ class TpsaVectorField(TpsaVector[TpsaSeriesT]):
         ``pair_factors`` gives one finite, nonzero constant multiplier per
         canonical pair (e.g. -2j for a MAD-NG phasor pair). Non-real factors
         promote the field to complex. External parameters remain spectators.
-        ``M.exp_poisson(f, pair_factors=...)`` uses this same convention.
+        ``lie_exp(f, M, pair_factors=...)`` uses this same convention.
         """
         if not isinstance(generator, (Tpsa, ComplexTpsa)):
             err_mess = 'Generator must be a Tpsa or ComplexTpsa'

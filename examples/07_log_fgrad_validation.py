@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from madng_tpsa import Descriptor, TpsaMap, TpsaVectorField
+from madng_tpsa import Descriptor, TpsaMap, TpsaVectorField, lie_exp, lie_log_field
 
 
 def close_as_tpsa(left: TpsaMap, right: TpsaMap, tol: float = 1e-9) -> bool:
@@ -23,22 +23,22 @@ q, p = d.vars()
 
 # An exactly solvable symplectic shear.
 kick = TpsaMap([q, p - 0.01 * q**2])
-log_field = kick.log_fgrad()  # Validates the native iteration by default.
-recovered = TpsaMap(d).exp_fgrad(log_field)
+log_field = lie_log_field(kick)  # Validates the native iteration by default.
+recovered = lie_exp(log_field)
 assert close_as_tpsa(kick, recovered)
 print('Kick reconstructs:', close_as_tpsa(kick, recovered))
 
-# log_fgrad is more general than log_poisson: a vector field can have
+# lie_log_field is more general than lie_log_generator: a vector field can have
 # nonzero divergence and generate a non-symplectic coordinate transformation.
 field = TpsaVectorField([0.01 * q**2, d.zero()])
-non_symplectic = TpsaMap(d).exp_fgrad(field)
+non_symplectic = lie_exp(field)
 print('Non-symplectic coefficients by degree:', non_symplectic.non_symplectic_coeffs_by_degree())
-recovered_field = non_symplectic.log_fgrad()
-assert close_as_tpsa(non_symplectic, TpsaMap(d).exp_fgrad(recovered_field), tol=1e-8)
+recovered_field = lie_log_field(non_symplectic)
+assert close_as_tpsa(non_symplectic, lie_exp(recovered_field), tol=1e-8)
 print('Non-Hamiltonian map reconstructs: Success.')
 
 # For a higher-level algorithm that does its own re-exponentiation comparison,
 # the extra check can be omitted deliberately, but not silently.
-unchecked_field = kick.log_fgrad(validate=False)
-assert close_as_tpsa(kick, TpsaMap(d).exp_fgrad(unchecked_field))
+unchecked_field = lie_log_field(kick, validate=False)
+assert close_as_tpsa(kick, lie_exp(unchecked_field))
 print('Unchecked logarithm explicitly verified: Success.')

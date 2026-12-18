@@ -1,7 +1,7 @@
 """Type semantics for TPSA coordinate maps and TPSA vector fields.
 
-These tests assume ``TpsaVectorField(TpsaMap)`` is a minimal semantic subclass
-and that ``from_generator``, ``lie_bracket``, and ``log_fgrad`` construct it.
+These tests distinguish maps from vector fields and check that
+``from_generator``, ``lie_bracket``, and ``lie_log_field`` construct fields.
 They also exercise preservation of map subclasses through ``_new_like``.
 """
 
@@ -17,6 +17,8 @@ from madng_tpsa import (
     TpsaMap,
     TpsaVectorField,
     compose,
+    lie_exp,
+    lie_log_field,
 )
 
 
@@ -105,8 +107,8 @@ def test_log_fgrad_returns_field_and_exponential_returns_map() -> None:
     q, p = d.vars()
     mapping = _CustomMap([q, p - 0.015 * q**2])
 
-    field = mapping.log_fgrad()
-    reconstructed = TpsaMap(d).exp_fgrad(field)
+    field = lie_log_field(mapping)
+    reconstructed = lie_exp(field)
 
     assert type(field) is TpsaVectorField
     assert type(reconstructed) is TpsaMap
@@ -122,7 +124,7 @@ def test_log_fgrad_preserves_complex_coefficients_in_field() -> None:
     q, p = d.vars()
     mapping = TpsaMap([q, p + (0.01 + 0.005j) * q**2])
 
-    field = mapping.log_fgrad()
+    field = lie_log_field(mapping)
 
     assert type(field) is TpsaVectorField
     assert field.is_complex
@@ -163,7 +165,7 @@ def test_vector_field_requires_explicit_substitution() -> None:
     np.testing.assert_allclose(substituted.evaluate((2, 3)), (25, 6))
 
 
-@pytest.mark.parametrize('operation', ('composition_power', 'translate', 'exp_poisson'))
+@pytest.mark.parametrize('operation', ('composition_power', 'translate', 'lie_exp'))
 def test_finite_map_operations_preserve_map_subclass(operation: str) -> None:
     d = _descriptor()
     q, p = d.vars()
@@ -174,7 +176,7 @@ def test_finite_map_operations_preserve_map_subclass(operation: str) -> None:
     elif operation == 'translate':
         result = mapping.translate((0.1, -0.2))
     else:
-        result = mapping.exp_poisson(q**2 / 2)
+        result = lie_exp(q**2 / 2, mapping)
 
     assert type(result) is _CustomMap
     assert not isinstance(result, TpsaVectorField)

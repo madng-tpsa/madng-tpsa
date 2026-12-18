@@ -1,4 +1,4 @@
-"""Functional composition of stored TPSA polynomials and coordinate maps."""
+"""Functional composition and Lie transformations of TPSA coordinate maps."""
 
 from __future__ import annotations
 
@@ -8,9 +8,10 @@ from warnings import warn
 
 import numpy as np
 
+from ._cffi import ffi, lib
 from .complex_tpsa import ComplexTpsa
 from .map import TpsaMap
-from .tensor import TpsaTensor
+from .tensor import TpsaTensor, _align_descriptors
 from .tpsa import Tpsa
 from .vector import TpsaVector, TpsaVectorField
 
@@ -169,10 +170,52 @@ def lie_exp(
     if isinstance(generator_or_field, TpsaVectorField) and pair_factors is not None:
         message = 'pair_factors apply only to scalar generators, not vector fields'
         raise TypeError(message)
-    target = TpsaMap(generator_or_field.descriptor) if map is None else map
+    target = TpsaMap(generator_or_field.descriptor) if map is None else map._composition_operand()
     if isinstance(generator_or_field, TpsaVectorField):
-        return target.exp_fgrad(generator_or_field)
-    return target.exp_poisson(generator_or_field, pair_factors=pair_factors)
+        field, target, complex_needed = _align_descriptors(
+            generator_or_field, target, extend_left=True, extend_right=True
+        )
+    else:
+        generator, target, complex_needed = _align_descriptors(
+            generator_or_field, target, extend_left=False, extend_right=True
+        )
+        # Align before converting to a field, so descriptor limits and the
+        # canonical pair ordering are the same as for the target map.
+        field = TpsaVectorField.from_generator(generator, pair_factors=pair_factors)
+        if field.is_complex and not complex_needed:
+            target = target.to_complex()
+            complex_needed = True
+    return _exp_fgrad(field, target, complex_needed=complex_needed)
+
+
+def _exp_fgrad(
+    left: TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa],
+    right: TpsaMap[Tpsa] | TpsaMap[ComplexTpsa],
+    *,
+    complex_needed: bool,
+) -> TpsaMap[Tpsa] | TpsaMap[ComplexTpsa]:
+    """Exponentiate an aligned vector field on an aligned target map."""
+    if complex_needed:
+        result = [
+            left.descriptor.complex_zero(order=left.descriptor.order) for _ in range(left.num_vars)
+        ]
+        protected_call = lib.madng_ctpsa_protected_map_binary_call
+        func = lib.mad_ctpsa_exppb
+    else:
+        result = [left.descriptor.zero(order=left.descriptor.order) for _ in range(left.num_vars)]
+        protected_call = lib.madng_tpsa_protected_map_binary_call
+        func = lib.mad_tpsa_exppb
+    status = protected_call(
+        func,
+        left.num_vars,
+        left.pointer_array,
+        right.num_vars,
+        right.pointer_array,
+        ffi.new('void*[]', [t.ptr for t in result]),
+    )
+    if status:
+        left.flat[0]._raise_mad_error()
+    return right._new_like(result)
 
 
 def hamiltonian_flow(
@@ -199,3 +242,114 @@ def hamiltonian_flow(
         message = 'Hamiltonian flow time must be finite'
         raise ValueError(message)
     return lie_exp(-float(t) * generator, map, pair_factors=pair_factors)
+
+
+def lie_log_field(
+    mapping: TpsaMap,
+    initial_guess: TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa] | None = None,
+    *,
+    validate: bool = True,
+    atol: float = 1e-12,
+    rtol: float = 1e-10,
+) -> TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa]:
+    """Compute a native vector-field logarithm of this coordinate map.
+
+    On the selected logarithm branch, lie_log_field(lie_exp(F)) recovers F.
+
+    When ``validate=True`` (default), re-exponentiate the field and
+    compare **every represented TPSA coefficient** against the input map.
+    A native operation returning successfully is not proof of convergence.
+
+    No symplecticity or Hamiltonian condition is required: a general
+    vector field may be the logarithm of a non-symplectic coordinate map.
+    ``initial_guess`` is a *vector-field* guess for the MAD-NG iteration,
+    not a physical reference map.
+
+    MAD-NG's logarithm is iterative and is most reliable for maps near
+    the identity. Even when validation passes, it proves a numerical
+    round trip at the retained TPSA order, not global logarithm existence
+    or uniqueness. Set ``validate=False`` to avoid re-exponentiation when
+    a higher-level normal-form algorithm checks reconstruction itself.
+    """
+    if not isinstance(mapping, TpsaMap):
+        message = 'Expected a TpsaMap for the Lie logarithm'
+        raise TypeError(message)
+    mapping = mapping._composition_operand()
+    if not np.isfinite(atol) or not np.isfinite(rtol) or atol < 0 or rtol < 0:
+        err_mess = 'Validation tolerances must be finite and non-negative'
+        raise ValueError(err_mess)
+    if initial_guess is not None and not isinstance(initial_guess, TpsaVectorField):
+        err_mess = f'Map initial_guess must be a TpsaVectorField! Got {type(initial_guess)}'
+        raise TypeError(err_mess)
+    if initial_guess is None:
+        left = mapping
+        right = None
+        complex_needed = left.is_complex
+    else:
+        left, right, complex_needed = _align_descriptors(
+            mapping, initial_guess, extend_left=True, extend_right=True
+        )
+
+    if complex_needed:
+        result = [
+            left.descriptor.complex_zero(order=left.descriptor.order) for _ in range(left.num_vars)
+        ]
+        protected_func = lib.madng_ctpsa_protected_map_pair_call
+        func = lib.mad_ctpsa_logpb
+    else:
+        result = [left.descriptor.zero(order=left.descriptor.order) for _ in range(left.num_vars)]
+        protected_func = lib.madng_tpsa_protected_map_pair_call
+        func = lib.mad_tpsa_logpb
+    status = protected_func(
+        func,
+        left.num_vars,
+        left.pointer_array,
+        ffi.NULL if right is None else right.pointer_array,
+        ffi.new('void*[]', [t.ptr for t in result]),
+    )
+    if status:
+        left.flat[0]._raise_mad_error()
+    field = TpsaVectorField(result, copy=False)
+    if validate:
+        # Compare against `left`, not mapping: a supplied initial guess can
+        # trigger descriptor alignment or real-to-complex promotion.
+        reconstructed = lie_exp(field)
+        for name, expected_series, actual_series in zip(
+            left.component_names, left.flat, reconstructed.flat, strict=True
+        ):
+            if not expected_series.is_close(actual_series, atol=atol, rtol=rtol):
+                raise ValueError(
+                    'Native lie_log_field did not reconstruct the input map: '
+                    f'coordinate {name}. The logarithm may not have converged '
+                    'or the map may lie outside the represented TPSA order.'
+                )
+    return field
+
+
+def lie_log_generator(
+    mapping: TpsaMap,
+    initial_guess: TpsaVectorField[Tpsa] | TpsaVectorField[ComplexTpsa] | None = None,
+    *,
+    validate: bool = True,
+    atol: float = 1e-12,
+    rtol: float = 1e-10,
+    pair_factors: Sequence[float | complex] | None = None,
+    extend_order: bool = False,
+) -> Tpsa | ComplexTpsa:
+    """Return the scalar logarithmic generator using MAD-NG's sign.
+
+    Use the same ``pair_factors`` as in ``lie_exp`` to recover f
+    (up to a phase-space-independent integration constant).
+    Set ``extend_order=True`` to allow the extra Hamiltonian order.
+
+    When ``validate=True``, reject non-Hamiltonian logarithmic fields or
+    generators not reconstructable at the requested order.
+    """
+    field = lie_log_field(mapping, initial_guess, validate=validate, atol=atol, rtol=rtol)
+    return field.to_generator(
+        validate=validate,
+        atol=atol,
+        rtol=rtol,
+        pair_factors=pair_factors,
+        extend_order=extend_order,
+    )

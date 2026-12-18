@@ -19,6 +19,9 @@ from madng_tpsa import (
     TpsaTensor,
     TpsaVectorField,
     compose,
+    lie_exp,
+    lie_log_field,
+    lie_log_generator,
 )
 
 
@@ -199,7 +202,7 @@ def test_exponential_of_zero_field_is_identity_on_arbitrary_map() -> None:
     q, p = d.vars()
     mapping = TpsaMap([q + p * p, p + q * q])
     zero = TpsaVectorField([d.zero(), d.zero()])
-    result = mapping.exp_fgrad(zero)
+    result = lie_exp(zero, mapping)
     np.testing.assert_allclose(result.evaluate((2, 3)), mapping.evaluate((2, 3)))
 
 
@@ -208,8 +211,8 @@ def test_scalar_hamiltonian_exp_inverse_action() -> None:
     q, p = d.vars()
     scalar = q * q / 2
     identity = TpsaMap(d)
-    transformed = identity.exp_poisson(scalar)
-    restored = transformed.exp_poisson(-scalar)
+    transformed = lie_exp(scalar, identity)
+    restored = lie_exp(-scalar, transformed)
     np.testing.assert_allclose(restored.evaluate((2, 3)), (2, 3))
     assert isinstance(transformed, TpsaMap)
 
@@ -217,7 +220,7 @@ def test_scalar_hamiltonian_exp_inverse_action() -> None:
 def test_scalar_complex_exponential_promotes_map() -> None:
     d = _d()
     q, _ = d.vars()
-    result = TpsaMap(d).exp_poisson(1j * q * q / 2)
+    result = lie_exp(1j * q * q / 2)
     assert result.is_complex
     assert all(isinstance(t, ComplexTpsa) for t in result.flat)
 
@@ -227,17 +230,17 @@ def test_logarithm_with_near_identity_map_and_round_trip() -> None:
     q, p = d.vars()
     # Nilpotent shear; logpb should return a polynomial vector field.
     mapping = TpsaMap([q + p * p, p])
-    field = mapping.log_fgrad()
-    rebuilt = TpsaMap(d).exp_fgrad(field)
+    field = lie_log_field(mapping)
+    rebuilt = lie_exp(field)
     np.testing.assert_allclose(rebuilt.evaluate((2, 3)), mapping.evaluate((2, 3)))
-    assert isinstance(mapping.log_poisson(), Tpsa)
+    assert isinstance(lie_log_generator(mapping), Tpsa)
 
 
 def test_logarithm_rejects_mismatched_guess() -> None:
     mapping = TpsaMap(_d())
     other = Descriptor(var_names=('alg_wrong_q', 'alg_wrong_p'), order=5)
     with pytest.raises(ValueError, match='descriptor'):
-        mapping.log_fgrad(TpsaVectorField(other))
+        lie_log_field(mapping, TpsaVectorField(other))
 
 
 def test_pullback_polynomial_with_parameters() -> None:
@@ -302,7 +305,7 @@ def test_operations_preserve_original_map_and_coefficient_types() -> None:
     _ = m.inverse()
     _ = m.partial_inverse([1, 0])
     _ = m.translate((1, 0))
-    _ = m.exp_poisson(d.zero())
+    _ = lie_exp(d.zero(), m)
     np.testing.assert_allclose(m.evaluate((2, 3)), original)
     assert not m.is_complex
 
@@ -486,9 +489,9 @@ def test_scalar_exponential_does_not_match_negative_native_hamiltonian_field() -
     generator = q * q / 2
     field = TpsaVectorField.from_generator(generator)
     identity = TpsaMap(d)
-    scalar_action = identity.exp_poisson(generator)
-    field_action = identity.exp_fgrad(field)
-    opposite_action = identity.exp_fgrad(-field)
+    scalar_action = lie_exp(generator, identity)
+    field_action = lie_exp(field, identity)
+    opposite_action = lie_exp(-field, identity)
 
     np.testing.assert_allclose(scalar_action.evaluate((2, 3)), field_action.evaluate((2, 3)))
     assert not np.allclose(scalar_action.evaluate((2, 3)), opposite_action.evaluate((2, 3)))
@@ -518,7 +521,7 @@ def test_scalar_generator_promotion_is_not_lost_by_descriptor_alignment() -> Non
     d = _d(params=True)
     q, p = d.vars()
     k = d.param('alg_k')
-    result = TpsaMap([q + k, p]).exp_poisson(1j * q * q / 2)
+    result = lie_exp(1j * q * q / 2, TpsaMap([q + k, p]))
     assert result.is_complex
     assert all(isinstance(tpsa, ComplexTpsa) for tpsa in result.flat)
 

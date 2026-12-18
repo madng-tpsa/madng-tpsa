@@ -1,6 +1,14 @@
 """Composition, inversion, parameters, and Lie-map operations."""
 
-from madng_tpsa import Descriptor, TpsaMap, TpsaVectorField, compose, hamiltonian_flow, lie_exp
+from madng_tpsa import (
+    Descriptor,
+    TpsaMap,
+    TpsaVectorField,
+    compose,
+    hamiltonian_flow,
+    lie_exp,
+    lie_log_generator,
+)
 
 descriptor = Descriptor(
     var_names=['q', 'p'],
@@ -138,5 +146,5 @@ assert lie_map.q == q
 assert lie_map.p == p + k * q**2
 
 print('Recover the logarithmic generator:')
-print(lie_map.log_poisson().format(style='code'))
+print(lie_log_generator(lie_map).format(style='code'))
 # 0.333333 * q**3 * k

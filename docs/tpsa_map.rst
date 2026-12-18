@@ -174,24 +174,23 @@ physical meaning. Descriptor parameters are not canonical variables.
 
 .. code-block:: python
 
-   from madng_tpsa import hamiltonian_flow, lie_exp
+   from madng_tpsa import hamiltonian_flow, lie_exp, lie_log_field, lie_log_generator
 
    f = k * q**3 / 3
    lie_map = lie_exp(f)
    field = TpsaVectorField.from_generator(f)
    same_lie_map = lie_exp(field)
-   logarithmic_field = lie_map.log_fgrad()
-   logarithmic_scalar = lie_map.log_poisson()
+   logarithmic_field = lie_log_field(lie_map)
+   logarithmic_scalar = lie_log_generator(lie_map)
    forward_flow = hamiltonian_flow(f)
 
 ``lie_exp()`` accepts scalar generators or vector fields; ``lie_exp(f, M)``
-directly applies the Lie exponential to M. The underlying map methods
-``exp_poisson()`` and ``exp_fgrad()`` are also available. The native
+directly applies the Lie exponential to M. The native
 logarithm uses an iterative algorithm and is principally intended
 for maps close to the identity. A normal return from MAD-NG does **not** prove
 that it converged.
 
-By default, ``log_fgrad(validate=True)`` checks the **full retained TPSA
+By default, ``lie_log_field(M, validate=True)`` checks the **full retained TPSA
 coefficient map** after re-exponentiating the returned vector field. The
 comparison uses ``atol=1e-12`` and ``rtol=1e-10`` by default, and raises
 ``ValueError`` if the map cannot be reconstructed at those tolerances. The
@@ -199,14 +198,14 @@ check does not require symplecticity or even a Hamiltonian vector field.
 
 .. code-block:: python
 
-   field = lie_map.log_fgrad()  # Checks lie_exp(field) == lie_map
-   unchecked = lie_map.log_fgrad(validate=False)
+   field = lie_log_field(lie_map)  # Checks lie_exp(field) == lie_map
+   unchecked = lie_log_field(lie_map, validate=False)
 
 Use ``validate=False`` to override this; make sure the usage performs its
 **own** higher-level map reconstruction or tolerance and order comparison.
 It avoids a potentially expensive extra exponential, but the caller then
 owns convergence assessment. We deliberately keep ``validate=True`` as the
-public API default, including in ``log_poisson()``, which *also* checks
+public API default, including in ``lie_log_generator()``, which *also* checks
 Hamiltonian integrability. Passing an ``initial_guess`` supplies the native
 iteration with a vector-field guess, not a reference coordinate map.
 
