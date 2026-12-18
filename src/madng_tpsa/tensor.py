@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from .formatting import FormatStringStyle, FormatStyle, LatexExpression, PrintableTable
 
 import json
-from math import prod
+from math import factorial, prod
 from operator import index
 from pathlib import Path
 from string import ascii_letters
@@ -1138,6 +1138,96 @@ class TpsaTensor(Generic[TpsaSeriesT]):
 
         shape = self.shape + (len(indices),) * int(order)
         return cast('TpsaTensor[TpsaSeriesT]', TpsaTensor(result, shape=shape, copy=False))
+
+    def evaluate_derivative_tensor(
+        self,
+        order: int,
+        var_values: Nested[Scalar] | None = None,
+        *,
+        param_values: Nested[Scalar] | None = None,
+        wrt: DerivativeGroup = 'vars',
+        max_components: int | None = 1_000_000,
+    ) -> np.ndarray:
+        """Evaluate the derivative tensor; batch axes precede output and derivative axes.
+
+        At the origin, use alpha! times the coefficient of each monomial alpha.
+        Each distinct mixed derivative is read just once per output component,
+        using bulk native coefficient indices. No differentiated TPSAs are allocated.
+        Elsewhere, use the symbolic derivative tensor and numerical evaluation.
+        """
+        from ._evaluation import _values
+
+        if isinstance(order, (bool, np.bool_)) or not isinstance(order, Integral) or order < 1:
+            message = 'Derivative order must be a positive integer'
+            raise ValueError(message)
+        if wrt not in ('vars', 'params', 'all'):
+            message = "wrt must be 'vars', 'params', or 'all'"
+            raise ValueError(message)
+        order = int(order)
+        indices = (tuple(range(self.num_vars)) if wrt in ('vars', 'all') else ()) + (
+            tuple(range(self.num_vars, self.num_vars + self.num_params))
+            if wrt in ('params', 'all')
+            else ()
+        )
+        variables = _values(var_values, self.num_vars, 'variable')
+        parameters = _values(param_values, self.num_params, 'parameter')
+        batch_shape = np.broadcast_shapes(variables.shape[:-1], parameters.shape[:-1])
+        n = len(indices)
+        shape = self.shape + (n,) * order
+        count = self.size * n**order
+        if max_components is not None:
+            if isinstance(max_components, (bool, np.bool_)) or not isinstance(
+                max_components, Integral
+            ):
+                message = 'max_components must be a positive integer or None'
+                raise TypeError(message)
+            if max_components <= 0 or count > max_components:
+                message = (
+                    f'Derivative tensor requires {count} components; limit is {max_components}'
+                )
+                raise ValueError(message)
+        dtype = np.complex128 if self.is_complex else np.float64
+        if n == 0 or 0 in batch_shape:
+            return np.empty(batch_shape + shape, dtype=dtype)
+        if np.any(variables != 0) or np.any(parameters != 0):
+            return self.derivative_tensor(order, wrt=wrt, max_components=max_components).evaluate(
+                variables, parameters
+            )
+        # Keep the existing efficient contiguous first-order coefficient path.
+        if order == 1:
+            first = indices[0] + 1
+            values = self._get_linear_coefficients(first, n)
+            return np.broadcast_to(values, batch_shape + shape).copy()
+
+        values = np.zeros((self.size, n**order), dtype=dtype)
+        if order > self.descriptor.order:
+            return np.broadcast_to(values.reshape(shape), batch_shape + shape).copy()
+        # Construct each distinct monomial once, plus an inverse mapping to
+        # the ordered Cartesian product of differentiation directions.
+        monomials = {}
+        positions_by_monomial = []
+        for positions in product(indices, repeat=order):
+            powers = [0] * self.descriptor.monomial_length
+            for j in positions:
+                powers[j] += 1
+            key = tuple(powers)
+            positions_by_monomial.append(monomials.setdefault(key, len(monomials)))
+        inverse = np.asarray(positions_by_monomial, dtype=np.intp)
+        valid = [(key, i) for key, i in monomials.items() if self.descriptor.is_valid_monomial(key)]
+        if valid:
+            exponents, slots = zip(*valid, strict=True)
+            native_indices = self.descriptor.monomial_index(exponents)
+            factors = np.asarray(
+                [prod(factorial(p) for p in key) for key in exponents], dtype=float
+            )
+            unique = np.zeros((self.size, len(monomials)), dtype=dtype)
+            for i, component in enumerate(self.flat):
+                if component.truncation_order >= order:
+                    unique[i, list(slots)] = (
+                        component.get_coefficients_by_index(native_indices) * factors
+                    )
+            values = unique[:, inverse]
+        return np.broadcast_to(values.reshape(shape), batch_shape + shape).copy()
 
     def evaluate(
         self,

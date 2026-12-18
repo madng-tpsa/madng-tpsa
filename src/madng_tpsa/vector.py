@@ -483,23 +483,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         The argument 'wrt' (with respect to) can be used to specify which
         derivatives to include in num_inputs: 'vars', 'params', or 'all'.
         """
-        if wrt == 'params' and self.num_params == 0:
-            dtype = complex if self.is_complex else float
-            return np.empty((len(self), 0), dtype=dtype)
-        if var_values is None and param_values is None:
-            if wrt not in ('vars', 'params', 'all'):
-                err_mess = 'Unknown differentiation direction'
-                raise ValueError(err_mess)
-            if wrt == 'vars':
-                return self.linear_coefficients
-            if wrt == 'params':
-                return self.linear_param_coefficients
-            return self._get_linear_coefficients(1, self.num_vars + self.num_params)
-        if var_values is None:
-            var_values = [0.0] * self.num_vars
-        if param_values is None:
-            param_values = [0.0] * self.num_params
-        return self.jacobian(wrt=wrt).evaluate(var_values=var_values, param_values=param_values)
+        return self.evaluate_derivative_tensor(1, var_values, param_values=param_values, wrt=wrt)
 
     def hessian(self, *, wrt: DerivativeGroup = 'vars') -> TpsaTensor[TpsaSeriesT]:
         """Return the rank-three TPSA-valued Hessian over selected inputs.
@@ -525,11 +509,7 @@ class TpsaVector(TpsaTensor[TpsaSeriesT]):
         argument 'wrt' (with respect to) can be used to specify which
         derivatives to include in num_inputs: 'vars', 'params', or 'all'.
         """
-        if var_values is None:
-            var_values = [0.0] * self.num_vars
-        if param_values is None:
-            param_values = [0.0] * self.num_params
-        return self.hessian(wrt=wrt).evaluate(var_values=var_values, param_values=param_values)
+        return self.evaluate_derivative_tensor(2, var_values, param_values=param_values, wrt=wrt)
 
     def translate(
         self, offsets: Sequence[Scalar] | np.ndarray
