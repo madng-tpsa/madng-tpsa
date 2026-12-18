@@ -324,13 +324,13 @@ def test_to_dict_uses_monomial_coeffs():
     t.set((1, 0), 1e-20)
     t.set((0, 1), 1.0)
 
-    assert t.to_dict() == {
+    assert t.to_dict(tol=1e-14) == {
         '__class__': 'Tpsa',
         'descriptor': d.to_dict(),
         'truncation_order': 2,
         (0, 1): 1.0,
     }
-    assert t.to_dict(tol=1e-30) == {
+    assert t.to_dict() == {
         '__class__': 'Tpsa',
         'descriptor': d.to_dict(),
         'truncation_order': 2,

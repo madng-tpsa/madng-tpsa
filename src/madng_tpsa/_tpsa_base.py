@@ -121,7 +121,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         """Retrieve an existing TPSA or adopt an unwrapped native allocation."""
 
     def to_dict(
-        self, *, store_descriptor: bool = True, tol: float = 1e-14
+        self, *, store_descriptor: bool = True, tol: float = 0.0
     ) -> dict[str | tuple[int, ...], Any]:
         """Return a dictionary representation of the TPSA series."""
         dct: dict[str | tuple[int, ...], Any] = {'__class__': self.__class__.__name__}
@@ -165,7 +165,7 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
         return instance
 
     def to_json(
-        self, *, file: str | Path | None = None, store_descriptor: bool = True, tol: float = 1e-14
+        self, *, file: str | Path | None = None, store_descriptor: bool = True, tol: float = 0.0
     ) -> str:
         """Store to a JSON file if specified. Return a JSON string representation of the TPSA."""
         dct = self.to_dict(store_descriptor=store_descriptor, tol=tol)

@@ -379,7 +379,7 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         _, shape, tpsa_flat = cls._parse_dict(dct)
         return cls(tpsa_flat, shape=shape, copy=False)
 
-    def to_dict(self, tol: float = 1e-14) -> dict[str, Any]:
+    def to_dict(self, tol: float = 0.0) -> dict[str, Any]:
         """Return a dictionary representation of a TpsaTensor."""
         dct: dict[str, Any] = {
             '__class__': type(self).__name__,
@@ -406,7 +406,7 @@ class TpsaTensor(Generic[TpsaSeriesT]):
             dct = json.loads(file, cls=TpsaJSONDecoder)
         return cls.from_dict(dct=dct)
 
-    def to_json(self, *, file: str | Path | None = None, tol: float = 1e-14) -> str:
+    def to_json(self, *, file: str | Path | None = None, tol: float = 0.0) -> str:
         """Store to a JSON file if specified. Return a JSON string representation of the TPSA."""
         dct = self.to_dict(tol=tol)
         if file is not None:
@@ -1001,16 +1001,36 @@ class TpsaTensor(Generic[TpsaSeriesT]):
         )
 
     def homogeneous(self, degree: int, *, wrt: str | tuple[str, ...] = 'all') -> Self:
-        """Select combined, grouped, or named-argument degree componentwise."""
-        return self._new_like([tpsa.homogeneous(degree, wrt=wrt) for tpsa in self.flat])
+        """Select degree componentwise, returning zero for lower-order components."""
+        degree = self.flat[0]._validate_degree(degree, self.descriptor.order)
+        result = []
+        for tpsa in self.flat:
+            if degree <= tpsa.truncation_order:
+                result.append(tpsa.homogeneous(degree, wrt=wrt))
+            else:
+                # Validate the direction using the same scalar implementation.
+                zero = tpsa.homogeneous(0, wrt=wrt)
+                zero = tpsa.copy()
+                zero.clear()
+                result.append(zero)
+        return self._new_like(result)
 
     def truncate(self, degree: int) -> TpsaTensor[TpsaSeriesT]:
-        """Return a tensor where all TPSAs are truncated through `degree`."""
-        return self._new_like([tpsa.truncate(degree) for tpsa in self.flat])
+        """Truncate through degree, without increasing any component's order."""
+        degree = self.flat[0]._validate_degree(degree, self.descriptor.order)
+        return self._new_like(
+            [tpsa.truncate(min(degree, tpsa.truncation_order)) for tpsa in self.flat]
+        )
 
     def clear_order(self, degree: int) -> TpsaTensor[TpsaSeriesT]:
-        """Return a tensor where all TPSAs have order `degree` removed."""
-        return self._new_like([tpsa.clear_order(degree) for tpsa in self.flat])
+        """Remove degree where represented; lower-order components are unchanged copies."""
+        degree = self.flat[0]._validate_degree(degree, self.descriptor.order)
+        return self._new_like(
+            [
+                tpsa.clear_order(degree) if degree <= tpsa.truncation_order else tpsa.copy()
+                for tpsa in self.flat
+            ]
+        )
 
     def partial_derivative(self, *wrt: DerivativeSpec, orders: Sequence[int] | None = None) -> Self:
         """Differentiate every component along the specified directions.

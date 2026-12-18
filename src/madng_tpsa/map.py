@@ -54,20 +54,33 @@ def symplectic_unit_tensor(n: int, descriptor: Descriptor) -> TpsaTensor:
     )
 
 
+def _symplectic_form(n, pair_factors):
+    # The Poisson tensor is P = diag(f_i J). Preserve -P^{-1}, which
+    # reduces to the existing canonical convention when all f_i == 1.
+    from ._poisson import normalise_pair_factors
+
+    form = symplectic_unit_matrix(n)
+    if pair_factors is not None:
+        factors = normalise_pair_factors(pair_factors, n // 2)
+        form = form / np.repeat(np.asarray(factors), 2)[:, None]
+    return form
+
+
 def _matrix_norm(matrix: np.ndarray, norm: NormDefinition):
+    finite = np.all(np.isfinite(matrix), axis=(-2, -1))
+    # In particular, do not pass NaN/Inf to an SVD for the spectral norm.
+    safe = np.where(finite[..., None, None], matrix, 0)
     if norm == 'max_abs':
-        return np.max(np.abs(matrix))
-    if norm == 'frobenius':
-        return np.linalg.norm(matrix, ord='fro')
-    if norm == 'relative_frobenius':
-        return float(np.linalg.norm(matrix, ord='fro') / np.sqrt(matrix.shape[0]))
-    if norm == 'spectral':
-        return np.linalg.norm(matrix, ord=2)
-    err_mess = (
-        "Argument 'norm' needs to be one of ['max_abs', 'frobenius', "
-        "'relative_frobenius', 'spectral']"
-    )
-    raise ValueError(err_mess)
+        value = np.max(np.abs(safe), axis=(-2, -1))
+    elif norm in ('frobenius', 'relative_frobenius', 'spectral'):
+        value = np.linalg.norm(safe, ord=2 if norm == 'spectral' else 'fro', axis=(-2, -1))
+        if norm == 'relative_frobenius':
+            value = value / np.sqrt(matrix.shape[-1])
+    else:
+        err_mess = f'Unknown matrix norm: {norm!r}'
+        raise ValueError(err_mess)
+    result = np.where(finite & np.isfinite(value), value, np.inf)
+    return float(result) if result.ndim == 0 else result
 
 
 class TpsaMap(TpsaVector[TpsaSeriesT]):
@@ -147,6 +160,43 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         # identities. Allocate them only for native symbolic map operations.
         self._params = None
 
+    @classmethod
+    def from_matrix(cls, matrix, descriptor: Descriptor, *, offset=None, order=None):
+        """Construct the affine map z -> matrix @ z + offset on descriptor.
+
+        Use descriptor variable order for rows and columns. Parameters remain
+        external arguments; no parameter coefficients are introduced.
+        """
+        n = descriptor.num_vars
+        matrix = np.asarray(matrix)
+        offset = np.zeros(n) if offset is None else np.asarray(offset)
+        if matrix.shape != (n, n) or offset.shape != (n,):
+            message = f'Expected matrix shape {(n, n)} and offset shape {(n,)}'
+            raise ValueError(message)
+        if matrix.dtype.kind not in 'biufc' or offset.dtype.kind not in 'biufc':
+            message = 'Matrix and offset must contain numerical scalars'
+            raise TypeError(message)
+        if not np.all(np.isfinite(matrix)) or not np.all(np.isfinite(offset)):
+            message = 'Matrix and offset must be finite'
+            raise ValueError(message)
+        if order is None:
+            order = descriptor.order
+        if isinstance(order, (bool, np.bool_)) or not isinstance(order, Integral):
+            message = 'Map order must be an integer'
+            raise TypeError(message)
+        if not 1 <= order <= descriptor.order:
+            message = 'Map order must be between 1 and descriptor.order'
+            raise ValueError(message)
+        zero = (
+            descriptor.complex_zero
+            if np.iscomplexobj(matrix) or np.iscomplexobj(offset)
+            else descriptor.zero
+        )
+        result = cls([zero(order=int(order)) for _ in range(n)], copy=False)
+        result.linear_coefficients = matrix
+        result.const_part = offset
+        return result
+
     # ==================
     # === Attributes ===
     # ==================
@@ -186,24 +236,50 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         *,
         param_values: Sequence[Scalar] | np.ndarray | None = None,
         norm: NormDefinition = 'max_abs',
-    ) -> float:
-        """Norm of J.T @ S @ J - S at a phase-space point."""
+        pair_factors: Sequence[float | complex] | None = None,
+    ) -> float | np.ndarray:
+        """Norm of J.T @ S @ J - S, independently at each broadcast point.
+
+        ``pair_factors`` defines the same Poisson tensor as ``exp_poisson``.
+        S is its negative inverse. Nonfinite numerical residuals give infinity;
+        nonfinite stored coefficients raise ValueError.
+        """
+        if any(not np.all(np.isfinite(t._coefficient_array())) for t in self.flat):
+            message = 'Map contains nonfinite coefficients'
+            raise ValueError(message)
+        ss = _symplectic_form(self.num_vars, pair_factors)
         jj = self.evaluate_jacobian(var_values=var_values, param_values=param_values)
-        ss = symplectic_unit_matrix(self.num_vars)
-        res = jj.T @ ss @ jj - ss
-        return _matrix_norm(res, norm)
+        with np.errstate(over='ignore', invalid='ignore'):
+            res = np.swapaxes(jj, -1, -2) @ ss @ jj - ss
+            return _matrix_norm(res, norm)
 
     def non_symplectic_coeffs_by_degree(
-        self, norm: NormDefinition = 'max_abs', *, show_params: bool | None = None
-    ) -> tuple[dict[int, float], dict[int | tuple[int, int], float]]:
-        """Maximum coefficient-matrix norm per phase-space degree.
+        self,
+        norm: NormDefinition = 'max_abs',
+        *,
+        show_params: bool | None = None,
+        pair_factors: Sequence[float | complex] | None = None,
+    ) -> tuple[dict[int | tuple[int, int], float], dict[int | tuple[int, int], tuple[int, ...]]]:
+        """Maximum coefficient-matrix norm through the lowest active order minus one.
 
-        Tests formal symplecticity through order N-1.
+        ``pair_factors`` defines the same Poisson tensor as ``exp_poisson``.
+        Reject nonfinite stored coefficients rather than silently dropping them.
         """
         n = self.num_vars
-        ss = symplectic_unit_matrix(n)
+        ss = _symplectic_form(n, pair_factors)
+        _matrix_norm(ss, norm)  # Validate norm even for an identically zero residual.
+        if any(not np.all(np.isfinite(t._coefficient_array())) for t in self.flat):
+            message = 'Map contains nonfinite coefficients'
+            raise ValueError(message)
+        order = int(np.min(self.truncation_orders))
+        if order < 1:
+            message = 'Formal symplecticity requires at least first-order components'
+            raise ValueError(message)
         jj = self.jacobian()
-        res = (jj.T @ ss @ jj - ss).truncate(self.truncation_order - 1)  # ty: ignore[unsupported-operator]
+        res = (jj.T @ ss @ jj - ss).truncate(order - 1)
+        if any(not np.all(np.isfinite(t._coefficient_array())) for t in res.flat):
+            message = 'Symplectic residual contains nonfinite coefficients'
+            raise ValueError(message)
 
         # One numerical matrix for each monomial.
         dtype = complex if res.is_complex else float
@@ -541,18 +617,24 @@ class TpsaMap(TpsaVector[TpsaSeriesT]):
         atol: float = 1e-12,
         rtol: float = 1e-10,
         pair_factors: Sequence[float | complex] | None = None,
+        extend_order: bool = False,
     ) -> Tpsa | ComplexTpsa:
         """Return the scalar logarithmic generator using MAD-NG's sign.
 
         Use the same ``pair_factors`` as in ``exp_poisson`` to recover f
         (up to a phase-space-independent integration constant).
+        Set ``extend_order=True`` to allow the extra Hamiltonian order.
 
         When ``validate=True``, reject non-Hamiltonian logarithmic fields or
-        generators not reconstructable at this descriptor's order.
+        generators not reconstructable at the requested order.
         """
         field = self.log_fgrad(initial_guess, validate=validate, atol=atol, rtol=rtol)
         return field.to_generator(
-            validate=validate, atol=atol, rtol=rtol, pair_factors=pair_factors
+            validate=validate,
+            atol=atol,
+            rtol=rtol,
+            pair_factors=pair_factors,
+            extend_order=extend_order,
         )
 
     def to_complex(self) -> TpsaMap[ComplexTpsa]:
