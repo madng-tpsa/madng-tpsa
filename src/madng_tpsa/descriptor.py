@@ -23,12 +23,29 @@ if TYPE_CHECKING:
     from .tpsa import Tpsa
 
 import warnings
+from numbers import Integral
 from weakref import WeakValueDictionary
 
 import numpy as np
 
 from . import _cffi
 from ._cffi import ffi, lib
+from ._scalar import as_real_scalar, is_complex_scalar
+
+
+def _integer(value, name):
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral):
+        message = f'{name} must be an integer'
+        raise TypeError(message)
+    return int(value)
+
+
+def _coordinate_index(value, count, name):
+    index = _integer(value, name)
+    if not 1 <= index <= count:
+        message = f'{name} out of range: expected 1 <= index <= {count}'
+        raise ValueError(message)
+    return index
 
 
 class _DescriptorAttrs(NamedTuple):
@@ -94,16 +111,27 @@ class _NativeDescriptor:
         max_orders: Sequence[int] | None,
     ) -> _NativeDescriptor:
         """Create or reuse the native algebra, independently of Python labels."""
+        num_vars = _integer(num_vars, 'Variable count')
+        num_params = _integer(num_params, 'Parameter count')
+        order = _integer(order, 'Descriptor order')
+        param_order = _integer(param_order, 'Descriptor parameter order')
+        limit = lib.madng_tpsa_max_order()
+        if num_vars < 1 or num_params < 0 or num_vars + num_params > lib.madng_tpsa_max_arguments():
+            message = 'Invalid number of variables or parameters for the native algebra'
+            raise ValueError(message)
         if order <= 0:
             message = 'Descriptor order must be positive'
             raise ValueError(message)
         if num_params > 0 and param_order <= 0:
             message = 'Descriptor parameter order must be positive'
             raise ValueError(message)
+        if order > limit or not 0 <= param_order <= limit:
+            message = f'Descriptor orders must not exceed the native limit {limit}'
+            raise ValueError(message)
 
         if max_orders is not None:
             num_tot = num_vars + num_params
-            max_orders_arr = [int(max_order) for max_order in max_orders]
+            max_orders_arr = [_integer(v, 'Individual order') for v in max_orders]
             if len(max_orders_arr) != num_tot:
                 message = (
                     'Length of max_orders must have the length of var_names + param_names '
@@ -112,6 +140,9 @@ class _NativeDescriptor:
                 raise ValueError(message)
             if any(max_order <= 0 for max_order in max_orders_arr):
                 message = 'All max_orders must be positive'
+                raise ValueError(message)
+            if any(v > limit for v in max_orders_arr):
+                message = f'Individual orders must not exceed the native limit {limit}'
                 raise ValueError(message)
             ptr = lib.mad_desc_newvpo(num_vars, order, num_params, param_order, max_orders_arr)
         elif num_params > 0:
@@ -203,12 +234,23 @@ class Descriptor:
             entry per variable and parameter.
         """
         if isinstance(var_names, int):
-            var_names = tuple(f'v_{index}' for index in range(1, var_names + 1))
+            count = _integer(var_names, 'Variable count')
+            if not 1 <= count <= lib.madng_tpsa_max_arguments():
+                message = 'Invalid variable count'
+                raise ValueError(message)
+            var_names = tuple(f'v_{index}' for index in range(1, count + 1))
         if param_names is None:
             param_names = ()
         elif isinstance(param_names, int):
-            param_names = tuple(f'p_{index}' for index in range(1, param_names + 1))
+            count = _integer(param_names, 'Parameter count')
+            if not 0 <= count <= lib.madng_tpsa_max_arguments():
+                message = 'Invalid parameter count'
+                raise ValueError(message)
+            param_names = tuple(f'p_{index}' for index in range(1, count + 1))
         var_labels, param_labels = cls._validate_labels(var_names, param_names)
+        if not var_labels:
+            message = 'At least one variable is required'
+            raise ValueError(message)
         owner = _NativeDescriptor.create(
             len(var_labels), order, len(param_labels), param_order, max_orders
         )
@@ -227,8 +269,14 @@ class Descriptor:
     def _validate_labels(
         var_names: Sequence[str], param_names: Sequence[str]
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        if isinstance(var_names, str) or isinstance(param_names, str):
+            message = 'Supply a sequence of labels, not a bare string'
+            raise TypeError(message)
         var_labels = tuple(var_names)
         param_labels = tuple(param_names)
+        if any(not isinstance(name, str) or not name for name in (*var_labels, *param_labels)):
+            message = 'Coordinate labels must be nonempty strings'
+            raise ValueError(message)
         if len(set(var_labels)) != len(var_labels):
             err_mess = 'Variable labels must be unique'
             raise ValueError(err_mess)
@@ -539,13 +587,13 @@ class Descriptor:
 
     def constant(self, value: SupportsFloat | SupportsComplex, /) -> Tpsa | ComplexTpsa:
         """Create a constant TPSA series on this descriptor."""
-        if isinstance(value, SupportsComplex):
+        if is_complex_scalar(value):
             t = self.complex_zero()
             t.const_part = value
             return t
 
         t = self.zero()
-        t.const_part = value
+        t.const_part = as_real_scalar(value)
         return t
 
     def zero(self, order: int | None = None) -> Tpsa:
@@ -571,9 +619,7 @@ class Descriptor:
 
         Complex-valued coefficients select the complex TPSA representation.
         """
-        if force_complex or any(
-            isinstance(value, (complex, np.complexfloating)) for value in coeffs.values()
-        ):
+        if force_complex or any(is_complex_scalar(value) for value in coeffs.values()):
             complex_result = self.complex_zero(order=order)
             for monomial, coefficient in coeffs.items():
                 complex_result.set(monomial, coefficient)
@@ -616,14 +662,14 @@ class Descriptor:
             raise ValueError(message)
 
         variable_index = self._var_index(index)
-        if isinstance(value, SupportsComplex):
+        if is_complex_scalar(value):
             t = self.complex_zero(order=order)
             value = complex(value)
             lib.mad_ctpsa_setvar_r(t.ptr, value.real, value.imag, variable_index, 0.0, 0.0)
             return t
 
         t = self.zero(order=order)
-        lib.mad_tpsa_setvar(t.ptr, float(value), variable_index, 0.0)
+        lib.mad_tpsa_setvar(t.ptr, as_real_scalar(value), variable_index, 0.0)
         return t
 
     @overload
@@ -683,14 +729,14 @@ class Descriptor:
         """
         order = 1
         parameter_index = self._param_index(index)
-        if isinstance(value, SupportsComplex):
+        if is_complex_scalar(value):
             t = self.complex_zero(order=order)
             value = complex(value)
             lib.mad_ctpsa_setprm_r(t.ptr, value.real, value.imag, parameter_index)
             return t
 
         t = self.zero(order=order)
-        lib.mad_tpsa_setprm(t.ptr, float(value), parameter_index)
+        lib.mad_tpsa_setprm(t.ptr, as_real_scalar(value), parameter_index)
         return t
 
     def _var_index(self, variable: int | str) -> int:
@@ -699,7 +745,7 @@ class Descriptor:
                 return self.var_names.index(variable) + 1
             except ValueError as exc:
                 raise KeyError(variable) from exc
-        return int(variable)
+        return _coordinate_index(variable, self.num_vars, 'Variable index')
 
     def _param_index(self, parameter: int | str) -> int:
         if isinstance(parameter, str):
@@ -707,7 +753,7 @@ class Descriptor:
                 return self.param_names.index(parameter) + 1
             except ValueError as exc:
                 raise KeyError(parameter) from exc
-        return int(parameter)
+        return _coordinate_index(parameter, self.num_params, 'Parameter index')
 
     def var_or_param_index(self, name_or_index: int | str) -> int:
         """Return the 1-based combined variable/parameter index for ``name_or_index``."""
@@ -718,12 +764,9 @@ class Descriptor:
                 return self.num_vars + self.param_names.index(name_or_index) + 1
             raise KeyError(name_or_index)
 
-        index = int(name_or_index)
-        if index <= 0 or index > self.num_vars + self.num_params:
-            message = 'Variable or parameter index out of range'
-            raise ValueError(message)
-
-        return index
+        return _coordinate_index(
+            name_or_index, self.num_vars + self.num_params, 'Variable or parameter index'
+        )
 
     @overload
     def params(self, values: Sequence[SupportsComplex]) -> tuple[ComplexTpsa, ...]: ...

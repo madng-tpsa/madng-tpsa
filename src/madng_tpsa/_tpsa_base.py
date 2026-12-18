@@ -398,6 +398,12 @@ class _TpsaBase(ABC, Generic[_Coefficient, _InputCoefficient]):
     def _coerce_coefficients(self, values):
         _, _, dtype = self._native_array_spec()
         values = np.asarray(values)
+        if dtype == np.float64 and values.dtype.kind == 'O':
+            from ._scalar import as_real_scalar
+
+            return np.asarray([as_real_scalar(v) for v in values.flat], dtype=dtype).reshape(
+                values.shape
+            )
         if dtype == np.float64 and np.iscomplexobj(values):
             if np.any(values.imag != 0):
                 message = 'Cannot assign complex coefficients to a real TPSA'

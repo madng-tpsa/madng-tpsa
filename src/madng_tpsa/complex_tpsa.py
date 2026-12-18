@@ -55,6 +55,8 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
         """Create a zero complex series on ``descriptor``."""
         if truncation_order is None:
             truncation_order = lib.mad_tpsa_dflt
+        else:
+            truncation_order = self._validate_degree(truncation_order, descriptor.order)
         self._descriptor = descriptor
         self._ptr = lib.mad_ctpsa_newd(descriptor.ptr, truncation_order)
         descriptor._complex_tpsas[int(ffi.cast('uintptr_t', self._ptr))] = self
@@ -122,13 +124,19 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
     @classmethod
     def from_tpsa(cls, real: Tpsa, imag: Tpsa | None = None) -> ComplexTpsa:
         """Promote real and optional imaginary TPSAs to a complex TPSA."""
-        if imag is None:
-            imag = real.descriptor.zero(order=real.truncation_order)
-        else:
+        if not isinstance(real, Tpsa) or (imag is not None and not isinstance(imag, Tpsa)):
+            message = 'Real and imaginary parts must be real TPSAs'
+            raise TypeError(message)
+        if imag is not None:
             real._check_compatible(imag)
-        result_order = max(real.truncation_order, imag.truncation_order)
+        result_order = (
+            real.truncation_order
+            if imag is None
+            else max(real.truncation_order, imag.truncation_order)
+        )
         result = cls(real.descriptor, truncation_order=result_order)
-        lib.mad_ctpsa_cplx(real.ptr, imag.ptr, result.ptr)
+        # MAD-NG accepts NULL for an absent imaginary part.
+        lib.mad_ctpsa_cplx(real.ptr, ffi.NULL if imag is None else imag.ptr, result.ptr)
         return result
 
     def __del__(self) -> None:
@@ -522,12 +530,21 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
             return self._binary_op(other, 'mad_ctpsa_powt')
 
         if isinstance(other, Integral):
+            exponent = int(other)
+            if exponent < 0 and self.const_part == 0:
+                message = 'Negative power requires a nonzero constant coefficient'
+                raise ZeroDivisionError(message)
             result = self.descriptor.complex_zero()
-            lib.mad_ctpsa_powi(self._ptr, int(other), result._ptr)
+            lib.mad_ctpsa_powi(self._ptr, exponent, result._ptr)
             return result
 
         if isinstance(other, (SupportsFloat, SupportsComplex)):
             value = complex(other)
+            if value.imag == 0 and value.real.is_integer() and -(2**31) <= value.real < 2**31:
+                return self ** int(value.real)
+            if self.const_part == 0:
+                message = 'Noninteger complex powers require a nonzero constant coefficient'
+                raise ValueError(message)
             result = self.descriptor.complex_zero()
             lib.mad_ctpsa_pown_r(self._ptr, value.real, value.imag, result._ptr)
             return result
@@ -542,7 +559,11 @@ class ComplexTpsa(_TpsaBase[complex, SupportsFloat | SupportsComplex]):
             return result
 
         if isinstance(other, (SupportsFloat, SupportsComplex)):
-            return (self * np.log(complex(other))).exp()
+            base = complex(other)
+            if base == 0:
+                message = 'A complex scalar base must be nonzero for a TPSA exponent'
+                raise ValueError(message)
+            return (self * np.log(base)).exp()
 
         return NotImplemented
 

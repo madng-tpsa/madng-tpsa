@@ -293,6 +293,8 @@ CDEF = """
     const char* madng_tpsa_last_error_location(void);
     const char* madng_tpsa_last_error_message(void);
 
+    int madng_tpsa_max_order(void);
+    int madng_tpsa_max_arguments(void);
     int madng_tpsa_check_tpsa_compatibility(const void* left, const void* right);
     int madng_tpsa_tpsa_single_monomial(const void* series, int monomial_length, unsigned char* monomial_orders);
 """

@@ -3,6 +3,9 @@
 #include "mad_desc_impl.h"
 #include "mad_tpsa_impl.h"
 
+int madng_tpsa_max_order(void) { return DESC_MAX_ORD; }
+int madng_tpsa_max_arguments(void) { return DESC_MAX_VAR; }
+
 /*
  * Return non-zero when two TPSA objects can be used together in MAD-NG
  * arithmetic operations.

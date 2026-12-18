@@ -26,6 +26,7 @@ import numpy as np
 from . import _cffi
 from ._cffi import ffi, lib
 from ._poisson import normalise_pair_factors
+from ._scalar import as_real_scalar, is_complex_scalar
 from ._tpsa_base import _TpsaBase
 from .descriptor import _NativeDescriptor
 from .errors import TpsaError
@@ -60,6 +61,8 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         """Create a zero series on ``descriptor``."""
         if truncation_order is None:
             truncation_order = lib.mad_tpsa_dflt
+        else:
+            truncation_order = self._validate_degree(truncation_order, descriptor.order)
         self._descriptor = descriptor
         self._ptr = lib.mad_tpsa_newd(descriptor.ptr, truncation_order)
         descriptor._tpsas[int(ffi.cast('uintptr_t', self._ptr))] = self
@@ -168,7 +171,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
     @const_part.setter
     def const_part(self, value: SupportsFloat) -> None:
         """Mutate this scalar's constant coefficient, including all its aliases."""
-        lib.mad_tpsa_seti(self._ptr, 0, 0.0, float(value))
+        lib.mad_tpsa_seti(self._ptr, 0, 0.0, as_real_scalar(value))
 
     def get(self, monomial: Iterable[int]) -> float:
         """Return the coefficient for ``monomial``."""
@@ -182,7 +185,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         monomial_orders = list(monomial)
         self._check_monomial(monomial_orders)
         monomial_arr = ffi.new('unsigned char[]', monomial_orders)
-        lib.mad_tpsa_setm(self._ptr, len(monomial_orders), monomial_arr, 0.0, float(value))
+        lib.mad_tpsa_setm(self._ptr, len(monomial_orders), monomial_arr, 0.0, as_real_scalar(value))
 
     def monomial_coeffs(self, tol: SupportsFloat = 1e-14) -> dict[tuple[int, ...], float]:
         """Return stored coefficients larger than ``tol`` in absolute value.
@@ -401,7 +404,13 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             self._check_compatible(other)
             return other
-        return self.descriptor.constant(float(other))
+        return self.descriptor.constant(as_real_scalar(other))
+
+    def to_complex(self) -> ComplexTpsa:
+        """Return an independent complex TPSA with the same active order."""
+        from .complex_tpsa import ComplexTpsa
+
+        return ComplexTpsa.from_tpsa(self)
 
     def _unary_op(self, fn: str) -> Tpsa:
         result = self.descriptor.zero()
@@ -446,13 +455,13 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             return self._binary_op(other, 'mad_tpsa_add')
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             result = self.descriptor.zero()
             lib.mad_tpsa_axpb(1.0, self._ptr, float(other), result._ptr)
             return result
 
         if isinstance(other, SupportsComplex):
-            return self.descriptor.complex_zero() + self + complex(other)
+            return self.to_complex() + complex(other)
 
         return NotImplemented
 
@@ -468,11 +477,11 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             return self._binary_op(other, 'mad_tpsa_sub')
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             return self.__add__(-float(other))
 
         if isinstance(other, SupportsComplex):
-            return self.descriptor.complex_zero() + self - complex(other)
+            return self.to_complex() - complex(other)
 
         return NotImplemented
 
@@ -483,13 +492,13 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
     def __rsub__(self, other: SupportsComplex) -> ComplexTpsa: ...
 
     def __rsub__(self, other: SupportsFloat | SupportsComplex) -> Tpsa | ComplexTpsa:
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             result = self.descriptor.zero()
             lib.mad_tpsa_axpb(-1.0, self._ptr, float(other), result._ptr)
             return result
 
         if isinstance(other, SupportsComplex):
-            return complex(other) - (self.descriptor.complex_zero() + self)
+            return complex(other) - self.to_complex()
 
         return NotImplemented
 
@@ -503,13 +512,13 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             return self._binary_op(other, 'mad_tpsa_mul')
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             result = self.descriptor.zero()
             lib.mad_tpsa_scl(self._ptr, float(other), result._ptr)
             return result
 
         if isinstance(other, SupportsComplex):
-            return (self.descriptor.complex_zero() + self) * complex(other)
+            return self.to_complex() * complex(other)
 
         return NotImplemented
 
@@ -525,7 +534,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, Tpsa):
             return self._binary_op(other, 'mad_tpsa_div')
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             if other == 0:
                 message = 'Division by zero scalar'
                 raise ZeroDivisionError(message)
@@ -534,7 +543,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
             return result
 
         if isinstance(other, SupportsComplex):
-            return (self.descriptor.complex_zero() + self) / complex(other)
+            return self.to_complex() / complex(other)
 
         return NotImplemented
 
@@ -545,7 +554,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
     def __rtruediv__(self, other: SupportsComplex) -> ComplexTpsa: ...
 
     def __rtruediv__(self, other: SupportsFloat | SupportsComplex) -> Tpsa | ComplexTpsa:
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
             if self.const_part == 0:
                 message = 'Cannot divide by a TPSA with zero constant coefficient'
                 raise ZeroDivisionError(message)
@@ -554,7 +563,7 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
             return result
 
         if isinstance(other, SupportsComplex):
-            return complex(other) / (self.descriptor.complex_zero() + self)
+            return complex(other) / self.to_complex()
 
         return NotImplemented
 
@@ -576,23 +585,30 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         if isinstance(other, TpsaMap):
             return compose(self, other)
         if isinstance(other, Tpsa):
-            self._check_compatible(other)
-            result = self.descriptor.zero()
-            lib.mad_tpsa_pow(self._ptr, other._ptr, result._ptr)
-            return result
+            return self._binary_op(other, 'mad_tpsa_pow')
 
         if isinstance(other, Integral):
+            exponent = int(other)
+            if exponent < 0 and self.const_part == 0:
+                message = 'Negative power requires a nonzero constant coefficient'
+                raise ZeroDivisionError(message)
             result = self.descriptor.zero()
-            lib.mad_tpsa_powi(self._ptr, int(other), result._ptr)
+            lib.mad_tpsa_powi(self._ptr, exponent, result._ptr)
             return result
 
-        if isinstance(other, SupportsFloat):
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
+            exponent = float(other)
+            if exponent.is_integer() and -(2**31) <= exponent < 2**31:
+                return self ** int(exponent)
+            if self.const_part <= 0:
+                message = 'Noninteger real powers require a positive constant coefficient'
+                raise ValueError(message)
             result = self.descriptor.zero()
-            lib.mad_tpsa_pown(self._ptr, float(other), result._ptr)
+            lib.mad_tpsa_pown(self._ptr, exponent, result._ptr)
             return result
 
         if isinstance(other, SupportsComplex):
-            return (self.descriptor.complex_zero() + self) ** complex(other)
+            return self.to_complex() ** complex(other)
 
         return NotImplemented
 
@@ -603,13 +619,15 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
     def __rpow__(self, other: SupportsComplex) -> ComplexTpsa: ...
 
     def __rpow__(self, other: SupportsFloat | SupportsComplex) -> Tpsa | ComplexTpsa:
-        if isinstance(other, SupportsFloat):
-            result = self * float(np.log(float(other)))
-            lib.mad_tpsa_exp(result._ptr, result._ptr)
-            return result
+        if isinstance(other, SupportsFloat) and not is_complex_scalar(other):
+            base = float(other)
+            if base <= 0:
+                message = 'A real scalar base must be positive for a TPSA exponent'
+                raise ValueError(message)
+            return (self * float(np.log(base))).exp()
 
         if isinstance(other, SupportsComplex):
-            return complex(other) ** (self.descriptor.complex_zero() + self)
+            return complex(other) ** self.to_complex()
 
         return NotImplemented
 
@@ -623,16 +641,16 @@ class Tpsa(_TpsaBase[float, SupportsFloat]):
         return self.abs()
 
     def __lt__(self, other: SupportsFloat) -> bool:
-        return self.const_part < float(other)
+        return self.const_part < as_real_scalar(other)
 
     def __le__(self, other: SupportsFloat) -> bool:
-        return self.const_part <= float(other)
+        return self.const_part <= as_real_scalar(other)
 
     def __gt__(self, other: SupportsFloat) -> bool:
-        return self.const_part > float(other)
+        return self.const_part > as_real_scalar(other)
 
     def __ge__(self, other: SupportsFloat) -> bool:
-        return self.const_part >= float(other)
+        return self.const_part >= as_real_scalar(other)
 
     def abs(self) -> Tpsa:
         """Return the TPSA absolute value determined by the constant coefficient."""
